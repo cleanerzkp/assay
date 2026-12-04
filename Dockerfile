@@ -10,7 +10,7 @@ RUN apt-get update \
 
 RUN npm install -g pnpm@12
 
-COPY package.json pnpm-lock.yaml* tsconfig.json ./
+COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* tsconfig.json ./
 RUN if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install; fi
 
 COPY src ./src

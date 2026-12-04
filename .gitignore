@@ -33,6 +33,10 @@ contracts/cache/
 contracts/broadcast/
 contracts/lib/
 
+# Local agent skill symlinks / lockfile (keep .agents/skills/verify-assay tracked)
+.claude/
+skills-lock.json
+
 # OS / Editor
 .DS_Store
 Thumbs.db
