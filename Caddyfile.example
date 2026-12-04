@@ -1,0 +1,17 @@
+# Copy to Caddyfile on the Lightsail VPS and replace assay.example.com with your domain:
+#   cp Caddyfile.example Caddyfile
+#
+# IMPORTANT: Configure the Cloudflare DNS A record in DNS-only (gray cloud) mode
+# pointing to the Lightsail static IP so Caddy provisions Let's Encrypt TLS directly.
+
+assay.example.com {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    reverse_proxy assay:3000
+}
