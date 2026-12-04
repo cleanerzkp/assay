@@ -50,6 +50,11 @@ Submit by Sunday Dec 6 16:00 Warsaw (cutoff 18:00): a Hedera agent that sells a 
 ## Done means
 A stranger paid on mainnet; one allowed mainnet swap and one testnet GapTooWide revert are on HashScan; HCS shows rev, cost, decision and beat; the live page verifies and replays a snapshot starting from the ENS name.
 
+## Hedera Documentation & Terminology
+- For Hedera development, use the `hedera-docs` MCP server (`https://docs.hedera.com/mcp`) instead of answering from memory: `search_hedera` for discovery, `query_docs_filesystem_hedera` to read full `.mdx` pages or query `/openapi/openapi.yaml` and `/openapi/smart-contract-verification-api.yaml` with `jq`. Read the `hedera` skill (`mintlify://skills/hedera` or `https://docs.hedera.com/skill.md`) before Hedera SDK/contract changes.
+- Always import from `@hiero-ledger/sdk` (never `@hashgraph/sdk`).
+- Terminology: Hedera is a public, proof-of-stake distributed ledger using hashgraph consensus (not a blockchain). Write `HBAR` uppercase singular (`10 HBAR`), `tinybars` lowercase plural, network names lowercase (`Hedera mainnet`, `Hedera testnet`), and for EVM-oriented accounts use ECDSA keys with EVM address from public key (avoid retired terms like "EVM alias").
+
 ## AI Disclosure & Prompt Logging
 To comply with ETHGlobal's AI disclosure and transparency requirements:
 - Append every major AI-assisted session (architecture decisions, feature builds, security audits, prompt duels, contract verification) to [`docs/ai-log.md`](./docs/ai-log.md).

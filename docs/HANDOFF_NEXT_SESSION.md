@@ -24,12 +24,23 @@
 
 ---
 
+## Provisioned Infrastructure & Public Testnet Addresses (Zero Secrets)
+
+- **Lightsail VPS (`assay-prod`):** Frankfurt `eu-central-1a`, Ubuntu 24.04 LTS, Static IPv4 **`63.184.112.75`** (Firewall: TCP 22 restricted to home IP + Lightsail browser SSH, HTTP 80 & HTTPS 443 open)
+- **Domain (Personal Cloudflare):** **`assayhbar.com`** (purchased on personal Cloudflare; needs `A` record `@` -> `63.184.112.75` with **`proxied: false` / DNS-only gray cloud**!)
+- **Public GitHub Repo:** `https://github.com/cleanerzkp/assay`
+- **Hedera Docs MCP:** Wired in `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `AGENTS.md` (`https://docs.hedera.com/mcp`)
+- **Testnet & Sepolia Public Addresses** (private keys stored locally ONLY in gitignored `.env.testnet`, `chmod 600`):
+  - `TESTNET_OWNER_ADDRESS`: `0xAcE1853F7CDD7f158bA968E9679F46E46bde248C` (**100 HBAR funded on Hedera testnet**)
+  - `TESTNET_TRADER_ADDRESS`: `0x8c3b2535637DaA604DF21842C4dAa39fB46eF218`
+  - `TESTNET_REFEREE_ADDRESS`: `0x85f95B19e679CaD91c5Dd24e084cf40Eb763337d`
+
 ## Immediate Tasks for Next Session (With `@[plugin:cloudflare]` Active)
 
 1. **Cloudflare DNS Setup (PERSONAL Cloudflare Account ONLY — NEVER Amplifi):**
-   - Use `@[plugin:cloudflare]` MCP to list available personal zones, confirm Kacper's chosen personal domain, and create an **`A`** record:
-     - Name: `assay.<chosen-domain>`
-     - Content: `<LIGHTSAIL_STATIC_IP>`
+   - Use `@[plugin:cloudflare]` MCP on zone **`assayhbar.com`** to create an **`A`** record:
+     - Name: `@` (`assayhbar.com`)
+     - Content: **`63.184.112.75`**
      - **CRITICAL: `proxied: false` (DNS-only / gray cloud)** so Caddy on Lightsail terminates Let's Encrypt HTTPS cleanly without Cloudflare proxy interference!
    - Do **NOT** create Cloudflare Workers or Pages (per `docs/planning/build-spec.md`).
 2. **GitHub Public Repo & Push:**

@@ -16,10 +16,20 @@ import {MockERC20} from "../src/mocks/MockERC20.sol";
 ///      forge script script/TestnetGapRevertDemo.s.sol:TestnetGapRevertDemo \
 ///        --sig "deployDemoStack()" --root contracts --rpc-url $HEDERA_TESTNET_RPC --broadcast --legacy
 ///
-///      Step 2 (Shift MockOracle +3% and execute reverting trade for HashScan proof):
+///      Step 2 (Allowed trade as OPERATOR_PRIVATE_KEY — emits TradeExecuted on HashScan):
+///      TESTNET_GUARD=0x... \
+///      forge script script/TestnetGapRevertDemo.s.sol:TestnetGapRevertDemo \
+///        --sig "executeAllowedTrade()" --root contracts --rpc-url $HEDERA_TESTNET_RPC --broadcast --legacy
+///
+///      Step 3a (Shift MockOracle +3% as OWNER_PRIVATE_KEY):
 ///      TESTNET_GUARD=0x... MOCK_HBAR_ORACLE=0x... \
 ///      forge script script/TestnetGapRevertDemo.s.sol:TestnetGapRevertDemo \
-///        --sig "triggerGapTooWideRevert()" --root contracts --rpc-url $HEDERA_TESTNET_RPC --broadcast --legacy
+///        --sig "shiftOracleThreePercent()" --root contracts --rpc-url $HEDERA_TESTNET_RPC --broadcast --legacy
+///
+///      Step 3b (Execute reverting trade as OPERATOR_PRIVATE_KEY with --skip-simulation for HashScan GapTooWide proof):
+///      TESTNET_GUARD=0x... \
+///      forge script script/TestnetGapRevertDemo.s.sol:TestnetGapRevertDemo \
+///        --sig "triggerGapTooWideRevert()" --root contracts --rpc-url $HEDERA_TESTNET_RPC --broadcast --legacy --skip-simulation
 contract TestnetGapRevertDemo is ScriptBase {
     address internal constant HTS_SYSTEM_CONTRACT = address(0x167);
     int256 internal constant BASE_HBAR_USD = 5_274_889; // $0.05274889
@@ -98,12 +108,27 @@ contract TestnetGapRevertDemo is ScriptBase {
         );
     }
 
-    /// @notice Shifts MockOracle +3% away from pool TWAP and submits an execute() call that reverts with GapTooWide.
-    /// @dev Intended to be broadcast with --skip-simulation when producing an on-chain reverting tx for HashScan.
-    function triggerGapTooWideRevert() external {
+    /// @notice Executes one allowed swap as the guard operator before shifting the mock oracle.
+    function executeAllowedTrade() external returns (uint256 amountOut) {
+        AssayGuard guard = AssayGuard(vm.envAddress("TESTNET_GUARD"));
+        uint256 amountInWhbar = vm.envOr("DEMO_AMOUNT_WHBAR", uint256(100e8));
+
+        vm.startBroadcast();
+        amountOut = guard.execute(
+            IAssayGuard.Trade({
+                sellHbar: true,
+                amountIn: amountInWhbar,
+                minOutQuote: 0,
+                deadline: block.timestamp + 60
+            })
+        );
+        vm.stopBroadcast();
+    }
+
+    /// @notice Shifts MockOracle +3% away from pool TWAP (must be broadcast by MockOracle owner).
+    function shiftOracleThreePercent() external {
         AssayGuard guard = AssayGuard(vm.envAddress("TESTNET_GUARD"));
         MockOracle mockHbarOracle = MockOracle(vm.envAddress("MOCK_HBAR_ORACLE"));
-        uint256 amountInWhbar = vm.envOr("DEMO_AMOUNT_WHBAR", uint256(100e8));
 
         (, int256 currentPrice,,,) = mockHbarOracle.latestRoundData();
         int256 shiftedPrice = (BASE_HBAR_USD * 103) / 100; // +3.00% (~295 bps > 150 bps maxGapBps)
@@ -113,8 +138,17 @@ contract TestnetGapRevertDemo is ScriptBase {
         vm.startBroadcast();
         mockHbarOracle.setPriceNow(shiftedPrice);
         emit DemoOracleShifted(address(mockHbarOracle), currentPrice, shiftedPrice, expectedGap);
+        vm.stopBroadcast();
+    }
 
-        // This call MUST revert with GapTooWide(uint16(expectedGap))
+    /// @notice Submits an execute() call as the guard operator that reverts on-chain with GapTooWide.
+    /// @dev Run AFTER shiftOracleThreePercent() with --skip-simulation to record the revert on HashScan.
+    function triggerGapTooWideRevert() external {
+        AssayGuard guard = AssayGuard(vm.envAddress("TESTNET_GUARD"));
+        uint256 amountInWhbar = vm.envOr("DEMO_AMOUNT_WHBAR", uint256(100e8));
+
+        vm.startBroadcast();
+        // This call MUST revert with GapTooWide(uint16)
         guard.execute(
             IAssayGuard.Trade({
                 sellHbar: true,
