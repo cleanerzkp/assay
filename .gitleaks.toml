@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore gitignored local .env files (never .env.example)"
+paths = [
+  '''(^|/)\.env$''',
+  '''(^|/)\.env\.([^e]|e($|[^x])|ex($|[^a])|exa($|[^m])|exam($|[^p])|examp($|[^l])|exampl($|[^e])|example.+)''',
+]

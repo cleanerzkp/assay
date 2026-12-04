@@ -27,8 +27,12 @@
 ## Provisioned Infrastructure & Public Testnet Addresses (Zero Secrets)
 
 - **Lightsail VPS (`assay-prod`):** Frankfurt `eu-central-1a`, Ubuntu 24.04 LTS, Static IPv4 **`63.184.112.75`** (Firewall: TCP 22 restricted to home IP + Lightsail browser SSH, HTTP 80 & HTTPS 443 open)
-- **Domain (Personal Cloudflare):** **`assay.assayhbar.com`** (**LIVE over HTTPS behind Caddy** — `/health` HTTP 200, `/v1/preview/HBAR` signed live mainnet snapshot `assay-000001`!)
+- **Submission Deadline (CONFIRMED):** **Sun Dec 6, 2026 at 18:00 Warsaw** (target submit 16:00 Warsaw).
+- **Domain (Personal Cloudflare):** **`assay.assayhbar.com`** (**LIVE over HTTPS behind Caddy** — `/health` HTTP 200, `/v1/preview/HBAR` returns `status: "ok"`, `reason: "OK"`, `/v1/integrity/HBAR` returns HTTP 402 requesting `0.01 USDC` on `hedera:mainnet`!)
 - **Live Server Referee Address (Mainnet EIP-712 Signer):** `0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd`
+- **Live Mainnet Trader Account:** `0.0.10976821` (`0xf27835b4e50c1e9bfddbb61e56e751eab81180a6`, HIP-904 `max_automatic_token_associations: -1` — ready to receive USDC immediately; current balance `1.573 HBAR`, top up to ~50 HBAR + 1 USDC Saturday morning)
+- **Live Mainnet HCS Revenue Ledger Topic:** `0.0.10976874` (`https://hashscan.io/mainnet/topic/0.0.10976874`, immutable `admin_key: null`, `submit_key` = Trader `0.0.10976821`, wired to `/v1/ledger`)
+- **Offline Overnight Dependencies Ready:** `@hashgraph/hedera-agent-kit` (`^4.2.0`) installed in `devDependencies` so an unattended overnight `/swarm` can build & test the Agent Kit v4 Policy Plugin + `assay_check` `BaseTool` completely offline inside the sandbox!
 - **Public GitHub Repo:** `https://github.com/cleanerzkp/assay`
 - **Hedera Docs MCP:** Wired in `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `AGENTS.md` (`https://docs.hedera.com/mcp`)
 - **Testnet & Sepolia Public Addresses** (private keys stored locally ONLY in gitignored `.env.testnet`, `chmod 600`):

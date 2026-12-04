@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeAbiParameters, encodeErrorResult, type Address, type Hex } from 'viem';
 import { loadConfig } from '../src/config.js';
@@ -27,6 +28,12 @@ import type {
   SignedSnapshot,
   UsedPaymentRecord,
 } from '../src/types.js';
+
+const { generateTextMock } = vi.hoisted(() => ({ generateTextMock: vi.fn() }));
+vi.mock('ai', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('ai')>()),
+  generateText: generateTextMock,
+}));
 
 const GUARD_ADDR: Address = '0x2222222222222222222222222222222222222222';
 const OPERATOR_EVM: Address = '0x3333333333333333333333333333333333333333';
@@ -291,6 +298,30 @@ describe('agent decider & guard ABI safety', () => {
     expect(cycle.clamped.clampReasons).toContain('MAX_TRADE_CAP');
     expect(shadowDecisions).toHaveLength(1);
     expect(shadowDecisions[0]?.amountUsd).toBe(10);
+  });
+
+  it('gives the model zero tools: one structured decision is its only output', async () => {
+    generateTextMock.mockResolvedValueOnce({
+      output: { action: 'hold', sellHbar: true, amountUsd: 0, reason: 'model-hold' },
+    });
+    const config = loadConfig({ HEDERA_NETWORK: 'mainnet', ANTHROPIC_API_KEY: 'test-key' });
+
+    const decision = await decideTrade({ snapshot: makeSnapshot(), portfolio: makePortfolio(), config });
+
+    expect(decision.reason).toBe('model-hold');
+    expect(generateTextMock).toHaveBeenCalledTimes(1);
+    const options = generateTextMock.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(options.output).toBeDefined();
+    for (const key of ['tools', 'toolChoice', 'activeTools']) {
+      expect(options).not.toHaveProperty(key);
+    }
+
+    // No other module may call a model (and so bypass the decider's no-tools call).
+    const srcRoot = new URL('../src/', import.meta.url);
+    const modelImporters = readdirSync(srcRoot, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts'))
+      .filter((file) => /from ['"](ai|@ai-sdk\/[^'"]+)['"]/.test(readFileSync(new URL(file, srcRoot), 'utf8')));
+    expect(modelImporters).toEqual(['agent/decider.ts']);
   });
 
   it('falls back safely to hold when API key is missing, model throws, or output fails Zod', async () => {

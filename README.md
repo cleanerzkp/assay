@@ -152,10 +152,8 @@ pnpm install
 cp .env.example .env
 chmod 600 .env
 
-# 3. Typecheck and run tests
-pnpm typecheck
-pnpm test
-pnpm test:contracts
+# 3. Typecheck, run TS + Foundry tests, scan for secrets
+pnpm verify
 
 # 4. Run locally in watch mode
 pnpm dev
