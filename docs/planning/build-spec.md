@@ -1,7 +1,7 @@
 Assay: Agentic Markets build spec and handoff
 2 Dec 2026 · @Kacper
 Decision
-Build Assay, a price referee for agents on Hedera. It sells a signed, replayable verdict on whether HBAR's oracle price and its tradable price agree, and trades its own float through a guard contract that reverts when they don't. Enter Hedera (both agent tracks, one pick) and ENS; take Uniswap third only through the WETH check, and only if the core is green by Saturday 18:00.
+Build Assay, a price referee for agents on Hedera. It sells a signed, replayable verdict on whether HBAR's oracle price and its tradable price agree, and trades its own float through a guard contract that reverts when they don't. Enter Hedera (both agent tracks, one pick) and ENS; pick the third partner (ParticleCS, Tachi or Uniswap) at Saturday 18:00, and only if the core is green.
 • Constraints: solo; hacking Thursday Dec 3 18:00 to Sunday Dec 6 18:00 Warsaw; about 40 build hours; new code only (this plan may sit in the repo); three partner picks at most.
 • Pitch: "Chainlink for Agents gives agents Chainlink's price; Assay tells them whether to trust it right now." Assay checks oracles; it doesn't replace them.
 • What wins: real mainnet trades, one allowed and one reverted swap in the video, an outside payer, and snapshots any judge can replay from public data. Most entrants simulate.
@@ -85,8 +85,8 @@ Hedera, Smartest DeFi
 The agent decides on live data, trades HBAR/USDC on SaucerSwap through the guard, and logs each decision to HCS
 ENS
 assay.<name>.eth resolves on Sepolia ENSv2 to the endpoint, pay address, signer, ERC-8004 entry and HCS topic; the live page starts from the name
-Uniswap (only if built)
-Uniswap's ETH market as the reference for SaucerSwap's bridged WETH
+Third pick (only if built)
+ParticleCS, the lean: the referee's verdict as the on-chain approval in a governed account; or Tachi's guarded DeFi, or Uniswap's ETH reference
 Pricing: $0.01 per fresh snapshot in USDC 0.0.456858 or HBAR, a premium over raw data because it sells a judgment with evidence. The price doubles at warn, and the agent cuts spending as its runway shrinks, which is Hedera's "adaptive agent" idea. The free preview is 5 minutes old and marked historical.
 Prior art: Chainlink for Agents sells Chainlink prices and guardrails to agents on Base, Ethereum, Polygon and Arbitrum. Paid divergence feeds exist on Base, dual-oracle guards on Solana, and Chronicle's Aggor aggregates oracles on-chain. Compound's UniswapAnchoredView has rejected reported prices outside a 15–20% band around a Uniswap TWAP since 2020, so the math itself isn't new; Revert Lend checks Chainlink against the pool TWAP in basis points, the closest match to the guard. None we found is on Hedera or sells an independent verdict that anyone can replay.
 Architecture
@@ -420,8 +420,11 @@ Stretch goals
 Start these only after the core works end to end, from Saturday 18:00, in this order; each has a time box.
 1.  Agent Kit policy plugin (3–4 hours): an AbstractPolicy subclass that blocks SaucerSwap swap tools unless Assay returns ok, paying per check over x402, plus a query-only assay_check tool built on BaseTool. The kit is @hashgraph/hedera-agent-kit ^4, with the AI-SDK toolkit at ^2.1.0, and an empty plugin list means zero tools.
 2.  MCP and WebMCP (2–3 hours): free preview and verify tools at POST /mcp and on the live page (see MCP and WebMCP); paid tools come later through @x402/mcp.
-3.  Uniswap WETH reference (3–5 hours): compare Chainlink ETH/USD on Hedera (0xd2D2CB0AEb29472C3008E291355757AD6225019e), SaucerSwap's LayerZero-bridged WETH pools (never the old Hashport WETH[hts], which still shows a stale $98.62) and Uniswap's ETH/USDC market. It needs FEEDBACK.md, the feedback form and README pointers to the exact lines. Uniswap has no real HBAR market, so it can't price HBAR.
-Backlog: the HIP-1215 dead-man switch (6–10 hours), a Rust assay-verify replay CLI (3–5 hours, only if Saturday is green and you write Rust fluently), a Merkle mandate, depth metrics, paid MCP tools, the bonded verifier and Rust block-stream proofs. The third partner pick, Tachi's guarded DeFi or Uniswap's WETH check, is decided Saturday 18:00 after a 1-hour Tachi test deploy.
+3.  Third partner pick, decided Saturday 18:00:
+    • ParticleCS, the lean (5–8 hours): a Bloxchain governed account on Base Sepolia. The trader holds a requester role, the referee holds an approver role and signs only when the verdict is ok, and a broadcaster service submits; the allowlist holds only the router. The rejected demo is a request during a wide gap that never gets an approval, or a call to a target off the allowlist. Pin @bloxchain/contracts 2.0.0 and @bloxchain/sdk 2.0.2 (both released Dec 2), add a root-level FEEDBACK.md and the Bloxchain feedback form, and note the form in the write-up. Bloxchain isn't on Hedera, and an account deploy uses about 16M gas, over Hedera's 15M cap.
+    • Tachi (4–6 hours): the guard ported to Bitcoin Signet with a mock oracle, one allowed and one rejected action, contract and transaction links on signet.tachibtcscan.com, and the security note Tachi requires.
+    • Uniswap WETH reference (3–5 hours): compare Chainlink ETH/USD on Hedera (0xd2D2CB0AEb29472C3008E291355757AD6225019e), SaucerSwap's LayerZero-bridged WETH pools (never the old Hashport WETH[hts], which still shows a stale $98.62) and Uniswap's ETH/USDC market. It needs FEEDBACK.md, the feedback form and README pointers to the exact lines; Uniswap has no real HBAR market, so it can't price HBAR.
+Backlog: the HIP-1215 dead-man switch (6–10 hours), a Rust assay-verify replay CLI (3–5 hours, only if Saturday is green and you write Rust fluently), a Merkle mandate, depth metrics, paid MCP tools, the bonded verifier and Rust block-stream proofs. The third partner pick follows 1-hour tests of a Bloxchain account and a Tachi deploy before Saturday.
 Schedule
 All times are Warsaw time. Hacking starts Thursday Dec 3 at 18:00 and submissions close Sunday Dec 6 at 18:00: a 72-hour build, so submit by 16:00. Applications close Wednesday Dec 2 at 18:00. Keep the agent running through live judging on Monday and, ideally, until the closing ceremony.
 When (Warsaw)
@@ -455,7 +458,7 @@ Thu Dec 10, 18:00–20:00
 Closing ceremony
 Keep everything up until here
 Before Thursday 18:00: reading only, no project code
-[ ] Apply and stake by Wednesday 18:00 if that isn't done yet
+[x] Apply and stake (done: the project page is open)
 [x] Day 0 reads on mainnet: pool TWAP and spot, both Chainlink feeds, Blocky402 /supported (QuoterV2 throttled, so it's out)
 [ ] Tonight: run the idea duel on this spec with Claude Code and Codex (see Agent prompts); adopt only ideas both score 700 or more
 [ ] Look up Supra's push feed address and HBAR/USDT pair ID on Hedera
@@ -463,9 +466,9 @@ Before Thursday 18:00: reading only, no project code
 [ ] Create the Lightsail instance (Frankfurt, static IP) and the Cloudflare DNS record
 [ ] Sign up for Launa and save the mainnet facilitator URL
 [ ] Register a WebMCP origin-trial token for your domain
-[ ] If Tachi might be the third pick: get Signet funds and deploy Tachi's sample contract (no project code)
+[ ] Third-pick tests, 1 hour each and no project code: a Bloxchain account on Base Sepolia through bloxchain.app, and Tachi's sample contract on Signet
 [ ] Load Hedera's agent skills and SaucerSwap's docs MCP and rules file into your coding agent
-[ ] Draft the Discord post and the 5-line client snippet
+[ ] Draft the Discord post; the client snippet comes after kickoff
 Thursday 18:00 to 02:00: revenue on
 [ ] 18:00 first commit: README skeleton, AGENTS.md, docs/ai-log.md, this plan in docs/planning/
 [ ] Re-run the Day 0 reads (TWAP history on 0.0.3964804, both feed ages); Wednesday's were a snapshot
@@ -501,7 +504,7 @@ After submission
 [ ] If you're a finalist, rehearse the demo from the ENS name on Monday afternoon
 [ ] Leave everything running until the closing ceremony on Thursday Dec 10 at 18:00
 Submission checklist
-Pick Hedera and ENS, plus Uniswap only if it shipped; Hedera's two tracks share one pick.
+Pick Hedera and ENS, plus the third partner only if it shipped; Hedera's two tracks share one pick.
 Hedera
 [ ] The agent's own account earns and spends, with at least one payment from someone other than you
 [ ] A revenue and cost ledger for the demo period, on HCS with HashScan links
@@ -511,9 +514,10 @@ Hedera
 ENS
 [ ] The name resolves on Sepolia through ENSv2, and its records drive the live page with no hard-coded values
 [ ] A live demo link in the submission; a video alone fails
-Uniswap (only if built)
-[ ] Public repo, FEEDBACK.md, and the feedback form submitted with its link
-[ ] README points to the lines that touch Uniswap
+Third pick (only if built)
+[ ] ParticleCS: a governed account on Base Sepolia with explorer links to one allowed and one rejected action, a root-level FEEDBACK.md, the Bloxchain feedback form, and the form noted in the write-up
+[ ] Tachi: contract addresses on Signet with transaction links, a README section on what runs autonomously and what's mocked, and a security note
+[ ] Uniswap: FEEDBACK.md, the feedback form with its link, and README pointers to the lines that touch Uniswap
 ETHGlobal
 [ ] Steady commit history from 18:00 Thursday; one giant commit can disqualify
 [ ] AI use documented in docs/ai-log.md
@@ -676,24 +680,26 @@ Rejected
 Each later piece needs what this weekend ships; vaults also need the cockpit's track record, and bonded verdicts need the Rust verifier.
 References and open checks
 Opened and checked on Dec 1–2, 2026; Day 0 reads confirm what documentation can't.
-• ETHGlobal Agentic Markets: schedule in Warsaw time and prize rules
-• Hedera x402 facilitators: Blocky402, Launa and x402.org endpoints
-• @x402/hedera: client and server usage, alias policy, token association
-• Hedera fees: HCS message, token association and contract creation prices
-• SaucerSwap contracts and AI rules: router, QuoterV2, WHBAR
-• Chainlink feeds on Hedera: mainnet and testnet proxy addresses, from Chainlink's MCP server data
-• Supra push oracle: the optional third source; Hedera pairs quote in USDT
-• Mirror node contract calls: calls at historical blocks
-• Hedera Agent Kit v4 and the v4 migration skill: plugins, policies, package versions
-• HIP-1341 on Hedera: Pectra live, EIP-7702 not enabled
-• ERC-8004 contracts: registry addresses, including Hedera testnet
-• ENS CLI: unsigned calldata, ENSv2 cutover behaviour
-• Chainlink for Agents: prior art
-• Compound price feed: reported prices bounded by a Uniswap TWAP anchor
-• Anatomy of a fill: how prop AMMs price and update on Ethereum
-• MCP 2026-07-28 changelog: stateless core, required headers
-• WebMCP API updates: document.modelContext changes by Chrome release
-• WebMCP Challenge winners: the 10 winning projects
+• [ETHGlobal Agentic Markets](https://ethglobal.com/events/agenticmarkets): schedule in Warsaw time and prize rules
+• [Hedera x402 facilitators](https://docs.hedera.com/solutions/ai/x402/facilitators): Blocky402, Launa and x402.org endpoints
+• [@x402/hedera](https://www.npmjs.com/package/@x402/hedera): client and server usage, alias policy, token association
+• [Hedera fees](https://docs.hedera.com/networks/fees): HCS message, token association and contract creation prices
+• [SaucerSwap contracts](https://docs.saucerswap.finance/developers/contracts) and [AI rules](https://docs.saucerswap.finance/developers/ai): router, QuoterV2, WHBAR
+• [Chainlink feeds on Hedera](https://app.unpkg.com/@chainlink/mcp-server@0.0.1-alpha.17/files/data/feeds/hedera.json): mainnet and testnet proxy addresses, from Chainlink's MCP server data
+• [Supra push oracle](https://docs.supra.com/oracles/data-feeds/push-oracle): the optional third source; Hedera pairs quote in USDT
+• [Mirror node contract calls](https://docs.hedera.com/api-reference/contracts/invoke-a-smart-contract): calls at historical blocks
+• [Hedera Agent Kit v4](https://hedera.com/blog/hedera-agent-kit-v4) and the [v4 migration skill](https://raw.githubusercontent.com/hedera-dev/hedera-skills/master/plugins/agent-kit-plugin/skills/agent-kit-v4-migration/SKILL.md): plugins, policies, package versions
+• [HIP-1341 on Hedera](https://hedera.com/blog/hip-1341-bringing-ethereums-pectra-upgrade-to-hedera.md): Pectra live, EIP-7702 not enabled
+• [ERC-8004 contracts](https://github.com/erc-8004/erc-8004-contracts): registry addresses, including Hedera testnet
+• [ENS CLI](https://github.com/ensdomains/ens-cli): unsigned calldata, ENSv2 cutover behaviour
+• [Chainlink for Agents](https://docs.chain.link/solutions/chainlink-for-agents): prior art
+• [Compound price feed](https://docs.compound.finance/v2/prices/): reported prices bounded by a Uniswap TWAP anchor
+• [Anatomy of a fill](https://ethresear.ch/t/anatomy-of-a-fill-propamms-on-ethereum/26271): how prop AMMs price and update on Ethereum
+• [MCP 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog): stateless core, required headers
+• [WebMCP API updates](https://developer.chrome.com/docs/ai/webmcp/updates): document.modelContext changes by Chrome release
+• [WebMCP Challenge winners](https://webmcp.devpost.com/updates/46049-meet-the-winners): the 10 winning projects
+• [Bloxchain for AI agents](https://docs.bloxchain.app/developers/for-ai-agents.md): roles, execution paths and agent boundaries
+• [Bloxchain official addresses](https://github.com/PracticalParticle/Bloxchain-Protocol/blob/main/official-deployed-addresses.json): supported networks (no Hedera) and account deploy gas
 Open checks
 [ ] Supra push feed address and HBAR/USDT pair ID on Hedera
 [ ] One USDC test payment through Blocky402 mainnet to the agent's account ID
@@ -702,7 +708,7 @@ Open checks
 [ ] A Hedera x402 seller to buy one input from: another team, or the CDP catalog's Hedera filter
 [ ] A WebMCP origin-trial token for your domain, and one tool call from ChatGPT's desktop browser
 [ ] MCP Inspector, then Claude, Cursor and Codex, against /mcp
-[ ] Third pick: a 1-hour Tachi test deploy on Signet, or a liquid SaucerSwap LayerZero WETH pool for Uniswap
+[ ] Third pick: a Bloxchain account on Base Sepolia with SDK 2.0.2, a Tachi deploy on Signet, or a liquid SaucerSwap LayerZero WETH pool for Uniswap
 [ ] Halmos with the prague EVM, and invariant tests under hedera-forking
 Resolved on Day 0 (Dec 2, 11:33–11:50 Warsaw): the 30-minute TWAP works with about 20 hours of history, token0 is USDC, and USDC/USD updates about once a day.
 
