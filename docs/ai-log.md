@@ -35,13 +35,13 @@ Per ETHGlobal's AI attribution requirements, every major directory and component
 | Path / Component | Human Ownership (`@Kacper`) | AI Assistance (Tools & Scope) |
 | --- | --- | --- |
 | `docs/planning/` | Architecture, scope cuts, economic parameters, live Day 0 verification | Claude / Codex: pre-kickoff research synthesis & spec drafting (Dec 1–2, zero code) |
-| `AGENTS.md`, `README.md`, `docs/ai-log.md`, `docs/prompts/`, `scripts/log-prompt.sh` | Policy approval, submission narrative, manual redaction review | Antigravity (Gemini): kickoff scaffold, disclosure templates, logging script |
-| `package.json`, `tsconfig.json`, `contracts/foundry.toml`, `Dockerfile`, `docker-compose.yml`, `Caddyfile.example` | Dependency pins, key-isolation rules, VPS/DNS ops design | Antigravity (Gemini): config & container scaffolding |
-| `src/snapshot/` | Oracle source selection, cross-rate/gap/band rules, EIP-712 domain | *(To be updated upon build)* |
-| `src/x402/` & `src/hcs/` | Pricing policy, facilitator choice, single-use replay & outbox semantics | *(To be updated upon build)* |
-| `contracts/` (`AssayGuard.sol`, tests) | Threat model, limits, immutables, audit triage, HashScan deploy/verification | *(To be updated upon build)* |
-| `src/agent/` | Prompt-injection boundary, deterministic clamps, runway policy | *(To be updated upon build)* |
-| `src/ens/` & `src/web/` | ENSv2 fleet structure, EAC role boundaries, replay UX, demo recording | *(To be updated upon build)* |
+| `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/assay.mdc`, `.agents/skills/verify-assay/SKILL.md`, `README.md`, `docs/ai-log.md`, `docs/prompts/`, `scripts/log-prompt.sh` | Policy approval, submission narrative, manual redaction review | Antigravity (Gemini): kickoff scaffold, disclosure templates, agent verification skill, logging script |
+| `package.json`, `tsconfig.json`, `contracts/foundry.toml`, `Dockerfile`, `docker-compose.yml`, `Caddyfile.example`, `src/types.ts`, `src/config.ts`, `scripts/check-day0.ts` | Dependency pins, key-isolation rules, VPS/DNS ops design, live Day 0 checks | Antigravity (Gemini): config, shared seam contracts, container scaffolding, repeatable Day-0 probe |
+| `src/snapshot/` & `test/snapshot.*.test.ts` | Oracle source selection, cross-rate/gap/band rules, EIP-712 domain, historical replay rules | Antigravity (Gemini `snapshot-builder`): math, Mirror Node adapter, EIP-712 signer/replay, `fast-check` property tests |
+| `src/db/`, `src/hcs/`, `src/x402/`, `src/mcp/`, `src/server.ts`, `src/index.ts`, `test/db.outbox.test.ts`, `test/server.routes.test.ts` | Pricing policy, Blocky402/Launa failover, single-use replay & crash-safe HCS outbox semantics | Antigravity (Gemini `server-x402-hcs`): SQLite store, HCS outbox worker, x402 v2 payment route & buyer, stateless MCP v1 endpoint, Hono server |
+| `contracts/` (`AssayGuard.sol`, mocks, tests, deploy/revert scripts) & `VERIFICATION.md` | Threat model, limits, immutables, mutation test criteria, audit triage, HashScan deploy/verification | Antigravity (Gemini `guard-engineer`): Solidity `0.8.30`/`prague` guard, `TickMathMinimal`, 39 Foundry unit/fuzz/invariant tests, 10-mutation matrix, `VERIFICATION.md` |
+| `src/agent/`, `src/guard/`, `test/agent.*.test.ts` | Prompt-injection boundary, deterministic clamps, 20–80% band & runway policy, mandatory dry-run | Antigravity (Gemini `agent-loop-builder`): AI SDK v7 `Output.object` decider, pure clamps, Mirror Node dry-run guard client, autonomous 5m loop |
+| `docs/design/UI_DESIGN_PLAN.md`, `src/ens/`, `src/web/`, `scripts/ens-setup-commands.ts`, `test/ens.resolver.test.ts`, `test/web.page.test.ts` | ENSv2 fleet structure, EAC role boundaries, calibration-instrument UX direction, live demo recording | Antigravity (Gemini `ens-web-craftsman`): Sepolia ENSv2 resolver & EAC encoder, strict OKLCH UI + Vernier ruler + WebMCP registration |
 
 ---
 
@@ -59,6 +59,7 @@ Per ETHGlobal's AI attribution requirements, every major directory and component
 | --- | --- | --- | --- | --- |
 | 2026-12-01 – 2026-12-02 | Pre-Hackathon Planning (No Code) | Claude, Codex | Architecture design, Day 0 read-only mainnet checks (SaucerSwap V2 pool `0.0.3964804` TWAP, Chainlink feeds, Blocky402 `/supported`), prior-art & formal-verification research, MCP/WebMCP/oracle research, spec drafting. Zero project code written before kickoff. | [`docs/planning/build-spec.md`](./planning/build-spec.md), [`docs/planning/handoff-notes.md`](./planning/handoff-notes.md) |
 | 2026-12-03 21:30+ | Kickoff & Repo Scaffold | Antigravity (Gemini) | Initialized Git repository on `main` (post-18:00 kickoff), archived verbatim planning docs, created `AGENTS.md`, `README.md`, AI disclosure & prompt logging tooling (`scripts/log-prompt.sh`), and TypeScript / Foundry (`prague`) / Docker / Caddy project scaffold. | [`docs/prompts/00-kickoff-setup.md`](./prompts/00-kickoff-setup.md) |
+| 2026-12-04 07:30–08:40 | Core Build Swarm (Tasks 2–7) | Antigravity (Gemini 5-worker `/swarm`) | Re-ran live Hedera mainnet Day-0 reads (all 3 sources + Blocky402 HTTP 200), defined shared seam contracts (`src/types.ts`, `src/config.ts`), built full Snapshot Engine, `AssayGuard.sol` (39/39 Foundry unit/fuzz/invariant + 10/10 mutation checks) + `VERIFICATION.md`, SQLite/HCS/x402/MCP Hono server, AI SDK v7 clamped Agent Loop, and Sepolia ENSv2 + strict-OKLCH Live Page with WebMCP. | [`docs/prompts/01-core-build-swarm.md`](./prompts/01-core-build-swarm.md) |
 
 ---
 

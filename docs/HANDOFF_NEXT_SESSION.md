@@ -1,0 +1,52 @@
+# Next Session Handoff — Cloudflare DNS, VPS Deploy, Testnet Revert & Mainnet Launch
+
+**Workspace:** `/Users/kacper/Developer/web3/assay`
+**Branch:** `main` (all core modules built, `tsc --noEmit` 0 errors, 69/69 Vitest + `fast-check` tests passing, 39/39 Foundry `prague` unit/fuzz/invariant tests passing, 0 `gitleaks` leaks)
+**Recommended Model:** Gemini 4 Neon (XHigh) — with newly attached personal **`@[plugin:cloudflare]`** MCP server.
+
+---
+
+## Current Verified State
+
+1. **Live Hedera Mainnet Day-0 Reads (2026-12-04 07:35 Warsaw):**
+   - Chainlink `HBAR/USD` (`0xAF685FB45C12b92b5054ccb9313e135525F9b5d5`): `$0.04952600` (fresh)
+   - Chainlink `USDC/USD` (`0x2b358642c7C37b6e400911e4FE41770424a7349F`): `$0.99976554` (fresh)
+   - SaucerSwap V2 Pool `0.0.3964804`: 30m TWAP `$0.04930` (`meanTick=76168`), `slot0` `$0.04970` (`tick=76088`)
+   - Supra Push Oracle V2 (`0xD02cc7a670047b6b012556A88e275c685d25e0c9`, pair `75`, 18 dec): `$0.049500` (live; 13-digit ms timestamp normalized)
+   - Blocky402 `/supported`: `HTTP 200` (`hedera:mainnet`, `feePayer: 0.0.10571514`)
+2. **Codebase Modules (All Tested & Committed on `main`):**
+   - Snapshot Engine + EIP-712 + Historical Replay: `src/snapshot/`
+   - Guard Contract + Mocks + Foundry Suite + `VERIFICATION.md`: `contracts/`
+   - SQLite WAL Store + HCS Outbox + x402 v2 Server/Buyer + Stateless MCP (`POST /mcp`) + Hono App: `src/db/`, `src/hcs/`, `src/x402/`, `src/mcp/`, `src/server.ts`, `src/index.ts`
+   - AI SDK v7 Clamped Agent Loop + Mandatory Mirror Node Dry-Run Guard Client: `src/agent/`, `src/guard/`
+   - Sepolia ENSv2 Resolver/EAC Writer + Strict OKLCH Live Instrument UI + WebMCP: `src/ens/`, `src/web/`, `scripts/ens-setup-commands.ts`
+   - Agent Verification Skill: `.agents/skills/verify-assay/SKILL.md`
+
+---
+
+## Immediate Tasks for Next Session (With `@[plugin:cloudflare]` Active)
+
+1. **Cloudflare DNS Setup (PERSONAL Cloudflare Account ONLY — NEVER Amplifi):**
+   - Use `@[plugin:cloudflare]` MCP to list available personal zones, confirm Kacper's chosen personal domain, and create an **`A`** record:
+     - Name: `assay.<chosen-domain>`
+     - Content: `<LIGHTSAIL_STATIC_IP>`
+     - **CRITICAL: `proxied: false` (DNS-only / gray cloud)** so Caddy on Lightsail terminates Let's Encrypt HTTPS cleanly without Cloudflare proxy interference!
+   - Do **NOT** create Cloudflare Workers or Pages (per `docs/planning/build-spec.md`).
+2. **GitHub Public Repo & Push:**
+   - Verify personal GitHub remote (`origin`) and push all 7 signed commits on `main` (public repo required by ETHGlobal).
+3. **Lightsail VPS Deployment & Live x402 Paid Route:**
+   - Configure `Caddyfile` with `assay.<chosen-domain>` -> `reverse_proxy assay:3000`.
+   - Start Docker Compose (`docker-compose.yml`) with VPS `.env` (`chmod 600`; Trader & Referee keys ONLY — Owner key NEVER touches VPS).
+   - Verify live endpoints: `GET /health`, `GET /v1/preview/HBAR`, `GET /v1/integrity/HBAR` (`402`), `GET /`, `POST /mcp`, `GET /.well-known/agent-card.json`.
+   - Run 1 live USDC test purchase from Test Buyer + DM 3–4 ETHGlobal Discord teams to get an **external counterparty** mainnet x402 payment.
+4. **Hedera Testnet `GapTooWide` Revert Demo (`contracts/script/TestnetGapRevertDemo.s.sol`):**
+   - Deploy `AssayGuard` + `MockOracle` + `MockPool` + `MockRouter` on Hedera Testnet (`296`).
+   - Run 1 allowed trade + shift `MockOracle` by 3% + capture the on-chain `GapTooWide` revert on HashScan.
+5. **Friday Pre-Mainnet Adversarial Security Audit (`docs/planning/build-spec.md:621-639`):**
+   - Run the dual-model adversarial audit on `AssayGuard.sol`, x402 replay protection, EIP-712 signer, and HCS outbox. Fix every Critical/High finding **before** deploying mainnet `AssayGuard` and depositing the `$30–$40` float.
+   - Verify mainnet `AssayGuard` source on HashScan within 1 hour of deploy.
+6. **Saturday Identity & Polish:**
+   - Run `tsx scripts/ens-setup-commands.ts` -> execute Owner unsigned calldata for Sepolia ENSv2 (`assay.<parent>.eth`, `referee.`, `trader.`, EAC `grantSetterRoles` for `agent-status`).
+   - Register ERC-8004 NFT on Hedera Testnet (`0x8004A818BFB912233c491871b3d84c89A494BD9e`) pointing to `https://assay.<domain>/.well-known/erc8004-registration.json`.
+   - Register HCS-14 via HOL Registry Broker.
+   - Confirm exact Sunday submission cutoff on ETHGlobal Hacker Dashboard (**check whether 15:00 Warsaw [09:00 AM EST] or 18:00 Warsaw!**).

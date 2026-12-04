@@ -1,0 +1,361 @@
+import type { LivePageRenderOptions } from '../types.js';
+import { buildClientScript } from './client-script.js';
+import { ASSAY_STYLES } from './styles.js';
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(payload: unknown): string {
+  return JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+}
+
+/**
+ * Renders the self-contained Assay Live Instrument HTML page.
+ * Starts verification from the ENSv2 name alone and pairs live divergence telemetry,
+ * historical Mirror Node block replay, an interactive guard simulator, public clearinghouse books,
+ * and read-only WebMCP tool registration.
+ */
+export function renderLivePage(opts: LivePageRenderOptions): string {
+  const safeEnsName = escapeHtml(opts.ensName || 'assay.eth');
+  const networkLabel = opts.network === 'testnet' ? 'Hedera testnet' : 'Hedera mainnet';
+  const pageTitle = opts.initialSnapshotId
+    ? `Assay Replay ${escapeHtml(opts.initialSnapshotId)}`
+    : `Assay Price Referee (${safeEnsName})`;
+
+  const bootstrapJson = safeJsonForScript({
+    ensName: opts.ensName || 'assay.eth',
+    publicBaseUrl: opts.publicBaseUrl,
+    network: opts.network,
+    hcsTopicId: opts.hcsTopicId,
+    guardAddress: opts.guardAddress,
+    refereeAddress: opts.refereeAddress,
+    traderAccountId: opts.traderAccountId,
+    initialSnapshotId: opts.initialSnapshotId ?? null,
+  });
+
+  const clientScript = buildClientScript();
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${pageTitle}</title>
+  <meta name="description" content="Price referee for AI agents on Hedera: signed, replayable HBAR/USDC integrity verdicts and on-chain swap guard." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>${ASSAY_STYLES}</style>
+</head>
+<body>
+  <header class="instrument-header">
+    <div class="wrap header-inner">
+      <a class="brand-mark" href="/">
+        <svg class="brand-hallmark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="25" height="25" rx="2" stroke="currentColor" stroke-width="1.5" />
+          <line x1="14" y1="6" x2="14" y2="22" stroke="currentColor" stroke-width="1.5" />
+          <line x1="6.5" y1="10.5" x2="21.5" y2="10.5" stroke="currentColor" stroke-width="1.5" />
+          <polygon points="14,7.5 16.2,10.5 14,13.5 11.8,10.5" fill="currentColor" />
+          <path d="M6.5 10.5 L4.8 16.5 H8.2 Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+          <path d="M21.5 10.5 L19.8 16.5 H23.2 Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+          <line x1="10" y1="22" x2="18" y2="22" stroke="currentColor" stroke-width="1.5" />
+        </svg>
+        <span class="brand-wordmark">Assay</span>
+        <span class="brand-network">${escapeHtml(networkLabel)}</span>
+      </a>
+
+      <form id="ens-form" class="ens-resolver-bar" role="search" aria-label="Resolve ENSv2 agent identity">
+        <label class="sr-only" for="ens-input">ENSv2 name</label>
+        <input
+          id="ens-input"
+          class="text-input"
+          type="text"
+          name="ensName"
+          value="${safeEnsName}"
+          placeholder="assay.eth"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="ens-resolve-btn" class="btn btn-primary" type="submit">Resolve name</button>
+      </form>
+
+      <div class="header-controls">
+        <button id="theme-toggle" class="btn btn-secondary" type="button" aria-pressed="false">Dark mode</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap bench-main">
+    <section class="calibration-hero" aria-labelledby="hero-heading">
+      <div class="verdict-column">
+        <div id="verdict-seal" class="verdict-seal" data-status="loading" aria-live="polite">
+          <div class="verdict-row">
+            <span id="verdict-word" class="verdict-word">CHECKING</span>
+            <span id="verdict-reason" class="verdict-reason mono">LOADING</span>
+          </div>
+          <p id="verdict-summary" class="verdict-summary">
+            Resolving ENSv2 identity and reading the latest signed HBAR/USDC verdict.
+          </p>
+        </div>
+
+        <div class="price-matrix" aria-label="Reference price sources">
+          <div class="price-row">
+            <div>
+              <span class="price-source">Chainlink HBAR/USDC</span>
+              <span id="meta-chainlink" class="price-sub">HBAR/USD divided by USDC/USD</span>
+            </div>
+            <span id="price-chainlink" class="price-val mono">--</span>
+          </div>
+          <div class="price-row">
+            <div>
+              <span class="price-source">SaucerSwap 30m TWAP</span>
+              <span id="meta-twap" class="price-sub">Pool 0.0.3964804</span>
+            </div>
+            <span id="price-twap" class="price-val mono">--</span>
+          </div>
+          <div class="price-row">
+            <div>
+              <span class="price-source">Supra HBAR/USDT</span>
+              <span id="meta-third" class="price-sub">Optional push feed</span>
+            </div>
+            <span id="price-third" class="price-val mono">--</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ruler-column">
+        <div class="ruler-head">
+          <h1 id="hero-heading" class="ruler-heading">Cross-source divergence gauge</h1>
+          <span id="ruler-primary-gap" class="ruler-primary-gap mono">-- bps</span>
+        </div>
+
+        <div class="ruler-stage" aria-label="Precision divergence ruler from 0 to 300 basis points">
+          <div class="ruler-track">
+            <div class="ruler-zone-ok"></div>
+            <div class="ruler-zone-warn"></div>
+            <div class="ruler-zone-cutoff"></div>
+            <div class="ruler-zone-halt"></div>
+
+            <div class="ruler-threshold" data-kind="warn" aria-hidden="true"></div>
+            <div class="ruler-threshold" data-kind="cutoff" aria-hidden="true"></div>
+            <div class="ruler-threshold" data-kind="halt" aria-hidden="true"></div>
+
+            <div class="ruler-needle-wrap">
+              <div id="ruler-needle-primary" class="ruler-needle" data-status="ok">
+                <span class="ruler-needle-pin"></span>
+                <span class="ruler-needle-stem"></span>
+              </div>
+              <div id="ruler-needle-secondary" class="ruler-needle-secondary">
+                <span class="ruler-needle-diamond"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ruler-ticks mono">
+            <span class="ruler-tick edge-left"><strong>0</strong>Agree</span>
+            <span class="ruler-tick" style="left: 33.333%;"><strong>100 bps</strong>Warn</span>
+            <span class="ruler-tick" style="left: 50%;"><strong>150 bps</strong>Guard cutoff</span>
+            <span class="ruler-tick" style="left: 83.333%;"><strong>250 bps</strong>Halt</span>
+            <span class="ruler-tick edge-right"><strong>300+</strong></span>
+          </div>
+        </div>
+
+        <div class="ruler-legend">
+          <span class="legend-item">
+            <span class="legend-swatch" aria-hidden="true"></span>
+            <span id="legend-primary-gap">Chainlink vs 30m TWAP: awaiting reading</span>
+          </span>
+          <span class="legend-item">
+            <span class="legend-swatch legend-swatch-secondary" aria-hidden="true"></span>
+            <span id="legend-third-gap">Supra reference inactive</span>
+          </span>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="telemetry-cell">
+            <span class="cell-label">Snapshot ID</span>
+            <span id="meta-snapshot-id" class="cell-value mono">--</span>
+          </div>
+          <div class="telemetry-cell">
+            <span class="cell-label">Mirror block</span>
+            <span id="meta-block" class="cell-value mono">--</span>
+          </div>
+          <div class="telemetry-cell">
+            <span class="cell-label">Observation window</span>
+            <span id="meta-window" class="cell-value mono">1800s TWAP</span>
+          </div>
+          <div class="telemetry-cell">
+            <span class="cell-label">Signed time</span>
+            <span id="meta-ts" class="cell-value mono">--</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="instrument-grid">
+      <div class="column-primary">
+        <section id="panel-replay" class="plate" aria-labelledby="heading-replay">
+          <div class="plate-head">
+            <h2 id="heading-replay" class="plate-title">Cryptographic proof and block replay</h2>
+            <p class="plate-note">Re-reads Chainlink and SaucerSwap at the exact Mirror Node block</p>
+          </div>
+          <div class="plate-body">
+            <div id="proof-meta">
+              <p class="plate-note">Loading signed snapshot metadata...</p>
+            </div>
+
+            <div class="action-bar">
+              <button id="replay-btn" class="btn btn-primary" type="button" disabled>Replay at block</button>
+              <button id="copy-replay-btn" class="btn btn-secondary" type="button" disabled>Copy replay link</button>
+              <a id="share-replay-link" class="mono" href="/">/r/pending</a>
+            </div>
+
+            <div id="replay-result" aria-live="polite">
+              <p class="plate-note">Click Replay at block to recompute prices directly from Hedera Mirror Node history.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-ledger" class="plate" aria-labelledby="heading-ledger">
+          <div class="plate-head">
+            <h2 id="heading-ledger" class="plate-title">Public clearinghouse books and shadow decisions</h2>
+            <div id="ledger-links"></div>
+          </div>
+          <div class="plate-body">
+            <div id="books-summary" class="books-grid">
+              <div class="book-stat"><span class="cell-label">Revenue</span><span class="book-stat-value mono">--</span></div>
+              <div class="book-stat"><span class="cell-label">Costs</span><span class="book-stat-value mono">--</span></div>
+              <div class="book-stat"><span class="cell-label">Net</span><span class="book-stat-value mono">--</span></div>
+              <div class="book-stat"><span class="cell-label">Runway</span><span class="book-stat-value mono">--</span></div>
+            </div>
+
+            <div class="sub-heading-row">
+              <h3 class="sub-heading">Recent HCS ledger entries</h3>
+              <span class="plate-note">Anchored to Hedera Consensus Service</span>
+            </div>
+            <div class="data-table-wrap scroll-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Age</th>
+                    <th>Summary</th>
+                    <th class="num">Seq</th>
+                    <th class="num">Proof</th>
+                  </tr>
+                </thead>
+                <tbody id="hcs-events-body">
+                  <tr><td colspan="5" class="plate-note">Loading HCS ledger...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="sub-heading-row">
+              <h3 class="sub-heading">Shadow decisions (last 50 cycles)</h3>
+              <div class="segmented" role="group" aria-label="Filter shadow decisions">
+                <button id="shadow-filter-all" class="segmented-btn" type="button" aria-pressed="true">All cycles</button>
+                <button id="shadow-filter-trades" class="segmented-btn" type="button" aria-pressed="false">Trades only</button>
+              </div>
+            </div>
+            <div class="data-table-wrap scroll-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Age</th>
+                    <th>Verdict</th>
+                    <th>Final action</th>
+                    <th>Reasoning and clamps</th>
+                    <th class="num">Execution</th>
+                  </tr>
+                </thead>
+                <tbody id="shadow-decisions-body">
+                  <tr><td colspan="5" class="plate-note">Loading shadow decisions...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="column-secondary">
+        <section id="panel-simulator" class="plate" aria-labelledby="heading-simulator">
+          <div class="plate-head">
+            <h2 id="heading-simulator" class="plate-title">Test-a-trade guard simulator</h2>
+            <p class="plate-note">Checks 150 bps cutoff and effective floor on preview data</p>
+          </div>
+          <div class="plate-body">
+            <form id="sim-form" class="sim-form">
+              <div class="sim-field-row">
+                <span class="cell-label">Swap direction</span>
+                <div class="segmented" role="group" aria-label="Swap direction">
+                  <button id="dir-sell" class="segmented-btn" type="button" aria-pressed="true">Sell WHBAR</button>
+                  <button id="dir-buy" class="segmented-btn" type="button" aria-pressed="false">Buy WHBAR</button>
+                </div>
+              </div>
+
+              <div>
+                <label class="cell-label" for="sim-amount">Trade input size</label>
+                <div class="sim-amount-group" style="margin-top:0.35rem;">
+                  <input
+                    id="sim-amount"
+                    class="text-input"
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    value="100"
+                    required
+                  />
+                  <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
+                  <button id="sim-submit" class="btn btn-primary" type="submit">Simulate guard</button>
+                </div>
+              </div>
+            </form>
+
+            <div id="sim-result" class="sim-result" aria-live="polite">
+              <p class="plate-note">Enter an amount and simulate to compute the guard's effective minimum output.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-ens" class="plate" aria-labelledby="heading-ens">
+          <div class="plate-head">
+            <h2 id="heading-ens" class="plate-title">ENS identity and fleet trace</h2>
+            <p class="plate-note">Sepolia ENSv2 records and delegated subnames</p>
+          </div>
+          <div class="plate-body">
+            <div id="ens-content" aria-live="polite">
+              <p class="plate-note">Resolving ENSv2 records...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="instrument-footer">
+    <div class="wrap footer-inner">
+      <nav class="footer-links" aria-label="Machine-readable endpoints">
+        <a href="/.well-known/agent-card.json">Agent card</a>
+        <a href="/.well-known/erc8004-registration.json">ERC-8004 registration</a>
+        <a href="/v1/preview/HBAR">Preview JSON</a>
+        <a href="/v1/ledger">Ledger JSON</a>
+        <a href="/mcp">MCP endpoint (POST /mcp)</a>
+      </nav>
+      <div id="webmcp-status" class="webmcp-pill" data-active="false">
+        <span class="webmcp-dot" aria-hidden="true"></span>
+        <span id="webmcp-status-text">WebMCP standby</span>
+      </div>
+    </div>
+  </footer>
+
+  <script id="assay-bootstrap" type="application/json">${bootstrapJson}</script>
+  <script>${clientScript}</script>
+</body>
+</html>`;
+}
