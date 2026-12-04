@@ -841,4 +841,49 @@ contract AssayGuardTest is TestBase {
         // Since price = 100 / 1.0001^tick, higher tick => lower or equal price
         assertGe(priceA, priceB, "tick-to-price monotonicity violated");
     }
+
+    // =========================================================================
+    // 9. Friday Adversarial Audit Regressions (H5 & M1)
+    // =========================================================================
+
+    function test_constructor_revertsOnInvertedPoolTokensOrWrongFeedDecimals() public {
+        // Pool with reversed token order (token0=WHBAR, token1=USDC) must revert InvalidConfig
+        MockPool invertedPool = new MockPool(address(whbar), address(usdc), INITIAL_TICK);
+        IAssayGuard.GuardInitParams memory p = _defaultParams();
+        p.pool = address(invertedPool);
+        vm.expectRevert(IAssayGuard.InvalidConfig.selector);
+        new AssayGuard(p);
+
+        // Chainlink feed with decimals != 8 must revert InvalidConfig
+        MockOracle badDecOracle = new MockOracle(6, INITIAL_HBAR_USD, HBAR_MIN_ANSWER, HBAR_MAX_ANSWER);
+        p = _defaultParams();
+        p.hbarUsdFeed = address(badDecOracle);
+        vm.expectRevert(IAssayGuard.InvalidConfig.selector);
+        new AssayGuard(p);
+    }
+
+    function test_execute_failsClosedWhenAggregatorBoundsUnavailable() public {
+        // H5: If Chainlink proxy stops exposing aggregator/bounds, execute MUST revert StaleOracle (fail closed)
+        hbarFeed.setExposeAggregator(false);
+        vm.prank(OPERATOR);
+        vm.expectRevert(IAssayGuard.StaleOracle.selector);
+        guard.execute(_validSellTrade(100e8));
+
+        hbarFeed.setExposeAggregator(true);
+        usdcFeed.setExposeAggregator(false);
+        vm.prank(OPERATOR);
+        vm.expectRevert(IAssayGuard.StaleOracle.selector);
+        guard.execute(_validSellTrade(100e8));
+    }
+
+    function test_execute_revertsDustTradeToPreventVolumeHistoryGasDos() public {
+        // M1: 1 tinybar WHBAR rounds to $0 USD and < $0.50 dust trades must revert to bound _volumeHistory
+        vm.prank(OPERATOR);
+        vm.expectRevert(IAssayGuard.DustTrade.selector);
+        guard.execute(_validSellTrade(1));
+
+        vm.prank(OPERATOR);
+        vm.expectRevert(IAssayGuard.DustTrade.selector);
+        guard.execute(_validBuyTrade(490_000)); // $0.49 USDC < $0.50 MIN_TRADE_USD
+    }
 }

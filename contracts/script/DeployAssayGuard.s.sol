@@ -21,7 +21,8 @@ contract DeployAssayGuard is ScriptBase {
     address internal constant MAINNET_USDC_USD = 0x2b358642c7C37b6e400911e4FE41770424a7349F;
 
     // Canonical Hedera Testnet (chainId 296) addresses (EIP-55 checksummed)
-    address internal constant TESTNET_POOL = 0x00000000000000000000000000000000003C7f84;
+    // Pass POOL_ADDRESS explicitly on testnet (never reuse mainnet pool 0.0.3964804).
+    address internal constant TESTNET_POOL = address(0);
     address internal constant TESTNET_ROUTER = 0x0000000000000000000000000000000000159398; // 0.0.1414040
     address internal constant TESTNET_WHBAR = 0x0000000000000000000000000000000000003aD2; // 0.0.15058
     address internal constant TESTNET_USDC = 0x0000000000000000000000000000000000068cDa; // 0.0.429274

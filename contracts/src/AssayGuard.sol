@@ -26,6 +26,8 @@ contract AssayGuard is IAssayGuard {
     uint256 public constant MAX_DEADLINE_AHEAD = 120; // 120 seconds
     uint256 public constant MAX_ORACLE_STALENESS = 90_000; // 25 hours per feed
     uint256 public constant ROLLING_WINDOW_SEC = 86_400; // 24 hours
+    uint256 public constant MIN_TRADE_USD = 5e7; // $0.50 minimum trade size (8 dec)
+    uint256 public constant MAX_VOLUME_ENTRIES = 256; // Hard O(1) gas cap on active rolling entries
 
     int64 internal constant HTS_SUCCESS = 22;
     int64 internal constant HTS_ALREADY_ASSOCIATED = 194;
@@ -81,6 +83,30 @@ contract AssayGuard is IAssayGuard {
                 || p.whbar == address(0) || p.usdc == address(0) || p.whbar == p.usdc || p.hbarUsdFeed == address(0)
                 || p.usdcUsdFeed == address(0) || p.htsAddress == address(0) || p.poolFee == 0 || p.twapWindow == 0
         ) {
+            revert InvalidConfig();
+        }
+
+        // Enforce pool token ordering assumed by TickMathMinimal (token0 = USDC 6 dec, token1 = WHBAR 8 dec).
+        try ISaucerSwapV2Pool(p.pool).token0() returns (address t0) {
+            if (t0 != p.usdc) revert InvalidConfig();
+        } catch {
+            revert InvalidConfig();
+        }
+        try ISaucerSwapV2Pool(p.pool).token1() returns (address t1) {
+            if (t1 != p.whbar) revert InvalidConfig();
+        } catch {
+            revert InvalidConfig();
+        }
+
+        // Enforce 8-decimal Chainlink feeds assumed by PRICE_SCALE = 1e8.
+        try AggregatorV3Interface(p.hbarUsdFeed).decimals() returns (uint8 dHbar) {
+            if (dHbar != 8) revert InvalidConfig();
+        } catch {
+            revert InvalidConfig();
+        }
+        try AggregatorV3Interface(p.usdcUsdFeed).decimals() returns (uint8 dUsdc) {
+            if (dUsdc != 8) revert InvalidConfig();
+        } catch {
             revert InvalidConfig();
         }
 
@@ -244,7 +270,7 @@ contract AssayGuard is IAssayGuard {
 
     function _setLimits(uint256 _maxTradeUsd, uint256 _maxDailyUsd, uint16 _maxGapBps, uint16 _floorBps) internal {
         if (
-            _maxTradeUsd == 0 || _maxDailyUsd == 0 || _maxTradeUsd > _maxDailyUsd
+            _maxTradeUsd < MIN_TRADE_USD || _maxDailyUsd == 0 || _maxTradeUsd > _maxDailyUsd
                 || _maxDailyUsd > type(uint192).max || _maxGapBps == 0 || _maxGapBps > MAX_BPS_CAP
                 || _floorBps > MAX_BPS_CAP
         ) {
@@ -283,27 +309,25 @@ contract AssayGuard is IAssayGuard {
             revert StaleOracle();
         }
 
-        // Check underlying Chainlink OffchainAggregator circuit-breaker bounds (minAnswer / maxAnswer).
+        // Fail-closed check of underlying Chainlink OffchainAggregator circuit-breaker bounds (minAnswer / maxAnswer).
         (bool okAgg, bytes memory aggData) =
             feed.staticcall(abi.encodeWithSelector(AggregatorV3Interface.aggregator.selector));
-        if (okAgg && aggData.length >= 32) {
-            address agg = abi.decode(aggData, (address));
-            if (agg != address(0)) {
-                (bool okMin, bytes memory minData) =
-                    agg.staticcall(abi.encodeWithSelector(IAggregatorBounds.minAnswer.selector));
-                if (okMin && minData.length >= 32) {
-                    int192 minAns = abi.decode(minData, (int192));
-                    if (answer <= int256(minAns)) revert BoundHit();
-                }
+        if (!okAgg || aggData.length < 32) revert StaleOracle();
 
-                (bool okMax, bytes memory maxData) =
-                    agg.staticcall(abi.encodeWithSelector(IAggregatorBounds.maxAnswer.selector));
-                if (okMax && maxData.length >= 32) {
-                    int192 maxAns = abi.decode(maxData, (int192));
-                    if (answer >= int256(maxAns)) revert BoundHit();
-                }
-            }
-        }
+        address agg = abi.decode(aggData, (address));
+        if (agg == address(0)) revert StaleOracle();
+
+        (bool okMin, bytes memory minData) =
+            agg.staticcall(abi.encodeWithSelector(IAggregatorBounds.minAnswer.selector));
+        if (!okMin || minData.length < 32) revert StaleOracle();
+        int192 minAns = abi.decode(minData, (int192));
+        if (answer <= int256(minAns)) revert BoundHit();
+
+        (bool okMax, bytes memory maxData) =
+            agg.staticcall(abi.encodeWithSelector(IAggregatorBounds.maxAnswer.selector));
+        if (!okMax || maxData.length < 32) revert StaleOracle();
+        int192 maxAns = abi.decode(maxData, (int192));
+        if (answer >= int256(maxAns)) revert BoundHit();
 
         return uint256(answer);
     }
@@ -391,13 +415,21 @@ contract AssayGuard is IAssayGuard {
         uint256 usdcUsd;
         (oraclePrice, hbarUsd, usdcUsd) = _readOraclePrices();
 
-        tradeUsd = sellHbar
-            ? TickMathMinimal.mulDiv(amountIn, hbarUsd, WHBAR_SCALE)
-            : TickMathMinimal.mulDiv(amountIn, usdcUsd, USDC_SCALE);
+        if (sellHbar) {
+            tradeUsd = TickMathMinimal.mulDiv(amountIn, hbarUsd, WHBAR_SCALE);
+            if (mulmod(amountIn, hbarUsd, WHBAR_SCALE) != 0) tradeUsd += 1;
+        } else {
+            tradeUsd = TickMathMinimal.mulDiv(amountIn, usdcUsd, USDC_SCALE);
+            if (mulmod(amountIn, usdcUsd, USDC_SCALE) != 0) tradeUsd += 1;
+        }
+        if (tradeUsd < MIN_TRADE_USD) revert DustTrade();
         if (tradeUsd > maxTradeUsd) revert SizeLimit();
 
         uint256 rolling24h = _pruneAndSum24h();
         if (rolling24h + tradeUsd > maxDailyUsd) revert DailyLimit();
+        uint256 len = _volumeHistory.length;
+        bool willAppend = !(len > _volumeHead && _volumeHistory[len - 1].ts == uint64(block.timestamp));
+        if (willAppend && len - _volumeHead >= MAX_VOLUME_ENTRIES) revert DailyLimit();
     }
 
     function _executeSwap(bool sellHbar, uint256 amountIn, uint256 minOut, uint256 deadline)

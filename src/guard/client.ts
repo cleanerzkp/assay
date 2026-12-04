@@ -42,6 +42,7 @@ export const ASSAY_GUARD_ABI = parseAbi([
   'error IsPaused()',
   'error Expired()',
   'error ZeroAmount()',
+  'error DustTrade()',
   'error StaleOracle()',
   'error BoundHit()',
   'error SizeLimit()',

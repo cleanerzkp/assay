@@ -49,6 +49,7 @@ interface IAssayGuard {
     error IsPaused();
     error Expired();
     error ZeroAmount();
+    error DustTrade();
     error StaleOracle();
     error BoundHit();
     error SizeLimit();
