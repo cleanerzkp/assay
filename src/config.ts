@@ -209,7 +209,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sepoliaRpcUrl: env.SEPOLIA_RPC_URL?.trim() || ENSV2_SEPOLIA.defaultRpcUrl,
     erc8004AgentId: env.ERC8004_AGENT_ID?.trim() || null,
     supraOracleAddress:
-      parseOptionalAddress(env.SUPRA_ORACLE_ADDRESS) ?? netInfo.supraPushOracle,
+      env.SUPRA_ORACLE_ADDRESS?.trim().toLowerCase() === 'none'
+        ? null
+        : (parseOptionalAddress(env.SUPRA_ORACLE_ADDRESS) ?? netInfo.supraPushOracle),
     supraHbarUsdtPairId: BigInt(env.SUPRA_HBAR_USDT_PAIR_ID?.trim() || '75'),
     testBuyerAccountId: env.TEST_BUYER_ACCOUNT_ID?.trim() || null,
     maxTradeUsd: parseOptionalNumber(env.MAX_TRADE_USD, 10),
@@ -220,7 +222,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     guardMaxGapBps: 150,
     guardFloorBps: 130,
     staleFeedMaxAgeSec: 25 * 3600,
-    thirdStaleMaxAgeSec: 5 * 60,
+    // Supra Push Oracle on Hedera mainnet updates on deviation or ~1h heartbeat (observed 48m live on Dec 4).
+    thirdStaleMaxAgeSec: Math.max(60, parseOptionalNumber(env.THIRD_STALE_MAX_AGE_SEC, 3600)),
     previewDelaySec: 5 * 60,
   };
 }

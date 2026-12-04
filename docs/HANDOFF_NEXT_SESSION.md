@@ -27,7 +27,8 @@
 ## Provisioned Infrastructure & Public Testnet Addresses (Zero Secrets)
 
 - **Lightsail VPS (`assay-prod`):** Frankfurt `eu-central-1a`, Ubuntu 24.04 LTS, Static IPv4 **`63.184.112.75`** (Firewall: TCP 22 restricted to home IP + Lightsail browser SSH, HTTP 80 & HTTPS 443 open)
-- **Domain (Personal Cloudflare):** **`assay.assayhbar.com`** (**LIVE in DNS -> `63.184.112.75`, DNS-only / gray cloud**, verified via Google Public DNS!)
+- **Domain (Personal Cloudflare):** **`assay.assayhbar.com`** (**LIVE over HTTPS behind Caddy** — `/health` HTTP 200, `/v1/preview/HBAR` signed live mainnet snapshot `assay-000001`!)
+- **Live Server Referee Address (Mainnet EIP-712 Signer):** `0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd`
 - **Public GitHub Repo:** `https://github.com/cleanerzkp/assay`
 - **Hedera Docs MCP:** Wired in `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `AGENTS.md` (`https://docs.hedera.com/mcp`)
 - **Testnet & Sepolia Public Addresses** (private keys stored locally ONLY in gitignored `.env.testnet`, `chmod 600`):
