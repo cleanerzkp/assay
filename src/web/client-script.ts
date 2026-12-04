@@ -685,11 +685,13 @@ export function buildClientScript(): string {
           annotations: { readOnlyHint: true },
           execute: async function () {
             var preview = await fetchJson('/v1/preview/HBAR');
+            var priceUsd = preview && preview.status !== 'ok' ? 0.02 : 0.01;
+            var usdcAsset = bootstrap.network === 'testnet' ? 'USDC (0.0.429274)' : 'USDC (0.0.456858)';
             return {
               verdict: preview,
               paidEndpoint: window.location.origin + '/v1/integrity/HBAR',
-              priceUsd: 0.01,
-              asset: 'USDC (0.0.456858)',
+              priceUsd: priceUsd,
+              asset: usdcAsset,
             };
           },
         });

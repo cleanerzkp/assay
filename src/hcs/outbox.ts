@@ -32,6 +32,7 @@ export interface DrainHcsOutboxOptions {
   topicId: string;
   publisher: HcsPublisher;
   maxBatch?: number;
+  nowSec?: number;
 }
 
 export interface DrainHcsOutboxResult {
@@ -161,6 +162,7 @@ export function fitHcsMessageToLimit(
   type: HcsMessageType,
   payloadJson: string,
   maxBytes: number = HCS_MAX_MESSAGE_BYTES,
+  outboxId?: number,
 ): string {
   let parsed: Record<string, unknown>;
   try {
@@ -176,6 +178,7 @@ export function fitHcsMessageToLimit(
 
   const envelope: Record<string, unknown> = {
     v: 1,
+    ...(outboxId !== undefined ? { outboxId } : {}),
     ...parsed,
     type,
   };
@@ -228,6 +231,7 @@ export function fitHcsMessageToLimit(
   // 5. Minimal guaranteed-bounded fallback envelope
   const minimal: Record<string, unknown> = {
     v: 1,
+    ...(outboxId !== undefined ? { outboxId } : {}),
     type,
     ts: typeof envelope.ts === 'number' ? envelope.ts : Math.floor(Date.now() / 1000),
     truncated: true,
@@ -247,8 +251,8 @@ export function fitHcsMessageToLimit(
 export async function drainHcsOutbox(
   opts: DrainHcsOutboxOptions,
 ): Promise<DrainHcsOutboxResult> {
-  const { store, topicId, publisher, maxBatch = 20 } = opts;
-  const rows = store.getPendingHcs(maxBatch);
+  const { store, topicId, publisher, maxBatch = 20, nowSec } = opts;
+  const rows = store.getPendingHcs(maxBatch, nowSec);
 
   let sent = 0;
   let failed = 0;
@@ -259,23 +263,26 @@ export async function drainHcsOutbox(
       row.type,
       row.payloadJson,
       HCS_MAX_MESSAGE_BYTES,
+      row.id,
     );
     try {
       const result = await publisher.submitMessage(topicId, message);
       store.markHcsSent(row.id, result.sequenceNumber, result.txId);
       sent += 1;
     } catch (error) {
-      store.markHcsFailed(row.id);
+      store.markHcsFailed(row.id, nowSec);
       failed += 1;
       errors.push({
         id: row.id,
         error: error instanceof Error ? error.message : String(error),
       });
+      // Preserve strict FIFO sequence order on HCS: stop batch on first failure
+      break;
     }
   }
 
   return {
-    processed: rows.length,
+    processed: sent + failed,
     sent,
     failed,
     errors,

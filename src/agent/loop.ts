@@ -1,6 +1,7 @@
 import {
   decodeFunctionResult,
   encodeFunctionData,
+  getAddress,
   parseAbi,
   type Address,
   type Hex,
@@ -12,6 +13,7 @@ import {
   executeGuardTrade,
   type GuardSubmitFn,
 } from '../guard/index.js';
+import { parseHederaPrivateKey } from '../hcs/outbox.js';
 import { buildSnapshot } from '../snapshot/index.js';
 import type {
   AgentDecision,
@@ -47,6 +49,8 @@ const ERC20_BALANCE_ABI = parseAbi([
 export interface AgentLoopState {
   lastStatus: VerdictStatus | null;
   lastBeatAtSec: number | null;
+  lastRunwayDays?: number | null;
+  lastTradeAtSec?: number | null;
 }
 
 export interface LowRunwayAlert {
@@ -120,21 +124,28 @@ function deriveOperatorEvmFromKey(privateKey: string | null): Address | null {
   if (!privateKey) return null;
   const trimmed = privateKey.trim();
   const normalized = trimmed.startsWith('0x') ? trimmed : `0x${trimmed}`;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(normalized)) {
-    return null;
+  if (/^0x[0-9a-fA-F]{64}$/.test(normalized)) {
+    try {
+      return privateKeyToAccount(normalized as Hex).address;
+    } catch {
+      return null;
+    }
   }
+  // Support DER-encoded Hedera ECDSA keys (H2) so trades are never silently skipped
   try {
-    return privateKeyToAccount(normalized as Hex).address;
+    const parsed = parseHederaPrivateKey(trimmed);
+    const evmAddr = parsed.publicKey.toEvmAddress();
+    return getAddress(evmAddr.startsWith('0x') ? evmAddr : `0x${evmAddr}`);
   } catch {
     return null;
   }
 }
 
-async function readErc20BalanceSafe(
+async function readErc20BalanceChecked(
   mirror: IMirrorNodeClient,
   tokenAddress: Address,
   holder: Address,
-): Promise<bigint> {
+): Promise<{ ok: boolean; balance: bigint }> {
   try {
     const data = encodeFunctionData({
       abi: ERC20_BALANCE_ABI,
@@ -142,13 +153,14 @@ async function readErc20BalanceSafe(
       args: [holder],
     });
     const raw = await mirror.ethCall(tokenAddress, data);
-    return decodeFunctionResult({
+    const balance = decodeFunctionResult({
       abi: ERC20_BALANCE_ABI,
       functionName: 'balanceOf',
       data: raw,
     });
+    return { ok: true, balance };
   } catch {
-    return 0n;
+    return { ok: false, balance: 0n };
   }
 }
 
@@ -158,6 +170,7 @@ async function readDefaultPortfolio(
   nowSec: number,
 ): Promise<PortfolioState> {
   const rolling24hUsd = deps.store.getRolling24hTradeUsd(nowSec);
+  const lastTradeAtSec = deps.store.getLastExecutedTradeTs();
   const guardAddress = deps.config.guardAddress;
 
   if (!guardAddress) {
@@ -166,14 +179,29 @@ async function readDefaultPortfolio(
       usdcBalanceRaw: 0n,
       runwayDays: DEFAULT_SHADOW_RUNWAY_DAYS,
       rolling24hUsd,
+      lastTradeAtSec,
     };
   }
 
   const netAddresses = HEDERA_ADDRESSES[deps.config.network];
-  const [hbarBalanceRaw, usdcBalanceRaw] = await Promise.all([
-    readErc20BalanceSafe(deps.mirror, netAddresses.whbarEvm, guardAddress),
-    readErc20BalanceSafe(deps.mirror, netAddresses.usdcEvm, guardAddress),
+  const [hbarRes, usdcRes] = await Promise.all([
+    readErc20BalanceChecked(deps.mirror, netAddresses.whbarEvm, guardAddress),
+    readErc20BalanceChecked(deps.mirror, netAddresses.usdcEvm, guardAddress),
   ]);
+
+  // Fail closed (H2): unreadable balances or $0 float on an active guard MUST yield runwayDays = 0
+  if (!hbarRes.ok || !usdcRes.ok) {
+    return {
+      hbarBalanceRaw: hbarRes.balance,
+      usdcBalanceRaw: usdcRes.balance,
+      runwayDays: 0,
+      rolling24hUsd,
+      lastTradeAtSec,
+    };
+  }
+
+  const hbarBalanceRaw = hbarRes.balance;
+  const usdcBalanceRaw = usdcRes.balance;
 
   const hbarUsdPrice = Number(snapshot.oracle.hbarUsd.answer) / 1e8;
   const usdcUsdPrice = Number(snapshot.oracle.usdcUsd.answer) / 1e8;
@@ -192,13 +220,14 @@ async function readDefaultPortfolio(
       : DEFAULT_DAILY_OPERATING_COST_USD;
 
   const totalUsd = hbarUsd + usdcUsd;
-  const runwayDays = totalUsd > 0 ? totalUsd / dailyBurn : DEFAULT_SHADOW_RUNWAY_DAYS;
+  const runwayDays = totalUsd > 0 ? totalUsd / dailyBurn : 0;
 
   return {
     hbarBalanceRaw,
     usdcBalanceRaw,
     runwayDays,
     rolling24hUsd,
+    lastTradeAtSec,
   };
 }
 
@@ -265,7 +294,10 @@ export async function runAgentCycle(deps: AgentCycleDeps): Promise<AgentCycleRes
   const portfolio: PortfolioState = {
     ...basePortfolio,
     rolling24hUsd: Math.max(basePortfolio.rolling24hUsd, storeRolling24hUsd),
+    lastTradeAtSec:
+      basePortfolio.lastTradeAtSec ?? state.lastTradeAtSec ?? store.getLastExecutedTradeTs(),
   };
+  state.lastRunwayDays = portfolio.runwayDays;
 
   const boughtInputs = deps.getBoughtInputs
     ? await deps.getBoughtInputs()
@@ -281,15 +313,16 @@ export async function runAgentCycle(deps: AgentCycleDeps): Promise<AgentCycleRes
     generateDecisionFn: deps.generateDecisionFn,
   });
 
-  // 4. Deterministic code clamp (runway, status===ok, caps, 20-80% band, balance, floor math)
-  const clamped = clampDecision(proposed, snapshot, portfolio, config);
+  // 4. Deterministic code clamp (runway, status===ok, cooldown, caps, 20-80% band, balance, floor math)
+  const clamped = clampDecision(proposed, snapshot, portfolio, { ...config, nowSec });
 
   // 5. Execute through AssayGuard if non-hold & guard is configured (ALWAYS dry-runs first!)
   let execution: GuardExecutionResult | null = null;
   let tradeAttempted = false;
 
   if (clamped.final.action !== 'hold' && clamped.amountInRaw > 0n && config.guardAddress) {
-    const operatorEvm = deps.operatorEvm ?? deriveOperatorEvmFromKey(config.traderPrivateKey);
+    const operatorEvm =
+      deps.operatorEvm ?? config.operatorEvmAddress ?? deriveOperatorEvmFromKey(config.traderPrivateKey);
     const submitTx =
       deps.submitTx ??
       (config.traderAccountId && config.traderPrivateKey
@@ -302,11 +335,13 @@ export async function runAgentCycle(deps: AgentCycleDeps): Promise<AgentCycleRes
 
     if (operatorEvm && submitTx) {
       tradeAttempted = true;
+      // Compute fresh deadline right before dry-run/submit (H2) so LLM/Mirror latency never causes Expired()
+      const execNowSec = deps.nowSec ? deps.nowSec() : Math.floor(Date.now() / 1000);
       const trade: GuardTradeParams = {
         sellHbar: clamped.final.sellHbar,
         amountIn: clamped.amountInRaw,
         minOutQuote: clamped.minOutQuoteRaw,
-        deadline: BigInt(nowSec + GUARD_DEADLINE_LEAD_SEC),
+        deadline: BigInt(execNowSec + GUARD_DEADLINE_LEAD_SEC),
       };
 
       execution = await executeGuardTrade({
@@ -319,8 +354,13 @@ export async function runAgentCycle(deps: AgentCycleDeps): Promise<AgentCycleRes
       });
 
       if (execution.status === 'executed') {
-        store.recordExecutedTradeUsd(nowSec, clamped.final.amountUsd, execution.txId);
+        state.lastTradeAtSec = execNowSec;
+        store.recordExecutedTradeUsd(execNowSec, clamped.final.amountUsd, execution.txId);
       }
+    } else {
+      console.error(
+        `[assay] Trade ${clamped.final.action} ($${clamped.final.amountUsd}) skipped: missing operatorEvm or Hedera submitter credentials.`,
+      );
     }
   }
 

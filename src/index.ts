@@ -1,12 +1,16 @@
 import { serve } from '@hono/node-server';
-import type { Hex } from 'viem';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { privateKeyToAccount } from 'viem/accounts';
 import {
   DEFAULT_AGENT_INTERVAL_MS,
   startAgentLoop,
   type AgentLoopHandle,
+  type AgentLoopState,
 } from './agent/index.js';
-import { isValidHederaAccountId, loadConfig } from './config.js';
+import {
+  isValidHederaAccountId,
+  loadConfig,
+  resolveRefereePrivateKey,
+} from './config.js';
 import { createAssayStore } from './db/index.js';
 import {
   createHederaHcsPublisher,
@@ -29,14 +33,15 @@ async function main(): Promise<void> {
     config.x402FallbackFacilitatorUrl,
   );
 
-  let refereePrivateKey: Hex;
-  if (config.refereePrivateKey) {
-    refereePrivateKey = config.refereePrivateKey;
-  } else {
-    refereePrivateKey = generatePrivateKey();
+  // H1: Refuses to boot in production without REFEREE_PRIVATE_KEY
+  const refereePrivateKey = resolveRefereePrivateKey(
+    config.refereePrivateKey,
+    process.env.NODE_ENV,
+  );
+  if (!config.refereePrivateKey) {
     const devAddress = privateKeyToAccount(refereePrivateKey).address;
     console.warn(
-      `[assay] WARNING: REFEREE_PRIVATE_KEY is unset. Using ephemeral dev signer ${devAddress}. Set REFEREE_PRIVATE_KEY in .env (chmod 600) for production.`,
+      `[assay] WARNING: REFEREE_PRIVATE_KEY is unset (non-production). Using ephemeral dev signer ${devAddress}. Set REFEREE_PRIVATE_KEY in .env (chmod 600) for production.`,
     );
   }
 
@@ -69,6 +74,13 @@ async function main(): Promise<void> {
     },
   });
 
+  const agentLoopState: AgentLoopState = {
+    lastStatus: null,
+    lastBeatAtSec: null,
+    lastRunwayDays: null,
+    lastTradeAtSec: store.getLastExecutedTradeTs(),
+  };
+
   const app = createAssayApp({
     config,
     store,
@@ -76,6 +88,7 @@ async function main(): Promise<void> {
     facilitator,
     outboxDrainer,
     refereePrivateKey,
+    getRunwayDays: () => agentLoopState.lastRunwayDays ?? null,
   });
 
   const server = serve(
@@ -124,6 +137,7 @@ async function main(): Promise<void> {
       config,
       store,
       mirror,
+      state: agentLoopState,
       refereePrivateKey,
       intervalMs: SNAPSHOT_REFRESH_INTERVAL_MS,
       runImmediately: false,

@@ -7,6 +7,10 @@
 assay.example.com {
     encode zstd gzip
 
+    request_body {
+        max_size 64KB
+    }
+
     header {
         X-Content-Type-Options nosniff
         Referrer-Policy strict-origin-when-cross-origin

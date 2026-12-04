@@ -163,6 +163,8 @@ export interface PortfolioState {
   runwayDays: number;
   /** USD value traded in the rolling last 24 hours */
   rolling24hUsd: number;
+  /** Unix timestamp (sec) of most recent executed trade for anti-churn cooldown */
+  lastTradeAtSec?: number | null;
 }
 
 export interface GuardTradeParams {
@@ -199,6 +201,7 @@ export interface HcsOutboxRow {
   attempts: number;
   createdAt: number;
   sentAt: number | null;
+  nextRetryAt?: number;
 }
 
 export interface UsedPaymentRecord {
@@ -305,13 +308,25 @@ export interface IAssayStore {
   hasUsedPayment(paymentId: string): boolean;
   /** Atomically inserts paymentId; returns false if already used (replay) */
   markPaymentUsed(record: UsedPaymentRecord): boolean;
+  /** Atomically reserves a paymentId as 'settling' before facilitator settlement */
+  reservePayment(
+    record: Omit<UsedPaymentRecord, 'txHash'>,
+  ): 'reserved' | 'settling' | 'settled';
+  /** Atomically marks payment 'settled' and enqueues HCS 'rev' in one SQLite transaction */
+  finalizePaymentAndEnqueueRev(
+    record: UsedPaymentRecord,
+    revPayload: Record<string, unknown>,
+  ): { finalized: boolean; outboxId: number | null };
+  /** Releases an unsettled 'settling' reservation after definitive facilitator rejection */
+  releasePaymentReservation(paymentId: string): void;
   enqueueHcs(type: HcsMessageType, payload: Record<string, unknown>): number;
-  getPendingHcs(limit?: number): HcsOutboxRow[];
+  getPendingHcs(limit?: number, nowSec?: number): HcsOutboxRow[];
   markHcsSent(id: number, hcsSequence: number | null, txId: string): void;
-  markHcsFailed(id: number): void;
+  markHcsFailed(id: number, nowSec?: number): void;
   recordShadowDecision(decision: ShadowDecisionRecord): number;
   getRecentShadowDecisions(limit?: number): ShadowDecisionRecord[];
   getRolling24hTradeUsd(nowSec?: number): number;
+  getLastExecutedTradeTs(): number | null;
   recordExecutedTradeUsd(ts: number, amountUsd: number, txId: string): void;
   getLedgerSummary(opts: {
     network: HederaNetwork;
@@ -344,6 +359,7 @@ export interface AssayConfig {
   hederaChainId: 295 | 296;
   traderAccountId: string | null;
   traderPrivateKey: string | null;
+  operatorEvmAddress: Address | null;
   refereePrivateKey: Hex | null;
   hcsTopicId: string | null;
   guardAddress: Address | null;
@@ -360,6 +376,7 @@ export interface AssayConfig {
   testBuyerAccountId: string | null;
   maxTradeUsd: number;
   maxDailyUsd: number;
+  tradeCooldownSec: number;
   warnGapBps: number;
   haltGapBps: number;
   guardMaxGapBps: number;

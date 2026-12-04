@@ -1,4 +1,5 @@
 import type { Address, Hex } from 'viem';
+import { generatePrivateKey } from 'viem/accounts';
 import type { AssayConfig, HederaNetwork } from './types.js';
 
 /** Fixed 32-byte salt for Assay EIP-712 domain (no verifyingContract per spec) */
@@ -151,6 +152,25 @@ function parseOptionalHexKey(raw: string | undefined): Hex | null {
   return trimmed as Hex;
 }
 
+/**
+ * Resolves the Referee EIP-712 signing key.
+ * HARD RULE (H1): Refuses to boot in production with an ephemeral random key.
+ */
+export function resolveRefereePrivateKey(
+  configuredKey: Hex | null,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): Hex {
+  if (configuredKey) {
+    return configuredKey;
+  }
+  if ((nodeEnv ?? '').trim().toLowerCase() === 'production') {
+    throw new Error(
+      'REFEREE_PRIVATE_KEY is required when NODE_ENV=production; refusing to boot with an ephemeral signer.',
+    );
+  }
+  return generatePrivateKey();
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): AssayConfig {
   const network: HederaNetwork = env.HEDERA_NETWORK === 'testnet' ? 'testnet' : 'mainnet';
   const netInfo = HEDERA_ADDRESSES[network];
@@ -174,6 +194,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     hederaChainId: netInfo.chainId,
     traderAccountId,
     traderPrivateKey: env.TRADER_PRIVATE_KEY?.trim() || null,
+    operatorEvmAddress: parseOptionalAddress(env.OPERATOR_EVM_ADDRESS),
     refereePrivateKey: parseOptionalHexKey(env.REFEREE_PRIVATE_KEY),
     hcsTopicId: env.HCS_TOPIC_ID?.trim() || null,
     guardAddress: parseOptionalAddress(env.GUARD_ADDRESS),
@@ -193,6 +214,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     testBuyerAccountId: env.TEST_BUYER_ACCOUNT_ID?.trim() || null,
     maxTradeUsd: parseOptionalNumber(env.MAX_TRADE_USD, 10),
     maxDailyUsd: parseOptionalNumber(env.MAX_DAILY_USD, 30),
+    tradeCooldownSec: Math.max(0, parseOptionalNumber(env.TRADE_COOLDOWN_SEC, 1800)),
     warnGapBps: 100,
     haltGapBps: 250,
     guardMaxGapBps: 150,

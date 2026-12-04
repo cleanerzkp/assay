@@ -20,7 +20,10 @@ import type {
   VerdictStatus,
 } from '../types.js';
 
-const MAX_HCS_ATTEMPTS = 5;
+const MAX_BEAT_HCS_ATTEMPTS = 5;
+const MAX_CRITICAL_HCS_ATTEMPTS = 50;
+const HCS_BACKOFF_BASE_SEC = 15;
+const HCS_BACKOFF_MAX_SEC = 900;
 const ROLLING_WINDOW_SEC = 86_400;
 const USDC_ASSETS = new Set(['0.0.456858', '0.0.429274', 'USDC', 'usdc']);
 const HBAR_ASSETS = new Set(['0.0.0', 'HBAR', 'hbar', '0.0.1456986', '0.0.15058']);
@@ -43,6 +46,7 @@ interface HcsOutboxDbRow {
   attempts: number;
   created_at: number;
   sent_at: number | null;
+  next_retry_at: number;
 }
 
 interface UsedPaymentDbRow {
@@ -164,6 +168,7 @@ function mapOutboxRow(row: HcsOutboxDbRow): HcsOutboxRow {
     attempts: row.attempts,
     createdAt: row.created_at,
     sentAt: row.sent_at,
+    nextRetryAt: row.next_retry_at,
   };
 }
 
@@ -231,7 +236,8 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
       tx_hash TEXT NOT NULL,
       snapshot_id TEXT NOT NULL,
       is_external_payer INTEGER NOT NULL CHECK (is_external_payer IN (0, 1)),
-      used_at INTEGER NOT NULL
+      used_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'settled'
     );
     CREATE INDEX IF NOT EXISTS idx_used_payments_used_at ON used_payments (used_at DESC);
 
@@ -244,7 +250,8 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
       tx_id TEXT,
       attempts INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
-      sent_at INTEGER
+      sent_at INTEGER,
+      next_retry_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_hcs_outbox_status_id ON hcs_outbox (status, id ASC);
 
@@ -272,6 +279,18 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
     );
     CREATE INDEX IF NOT EXISTS idx_executed_trades_ts ON executed_trades (ts DESC);
   `);
+
+  // Safe additive column migrations for pre-existing SQLite files
+  try {
+    db.exec(`ALTER TABLE used_payments ADD COLUMN status TEXT NOT NULL DEFAULT 'settled'`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    db.exec(`ALTER TABLE hcs_outbox ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    // Column already exists
+  }
 
   const stmtSaveSnapshot = db.prepare(`
     INSERT OR REPLACE INTO snapshots (id, ts, status, reason, digest, payload_json, created_at)
@@ -305,14 +324,23 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
     return `assay-${String(next).padStart(6, '0')}`;
   });
 
-  const stmtHasUsedPayment = db.prepare<[string], { '1': number }>(
-    `SELECT 1 FROM used_payments WHERE payment_id = ? LIMIT 1`,
+  const stmtHasUsedPayment = db.prepare<[string], { status: string }>(
+    `SELECT status FROM used_payments WHERE payment_id = ? LIMIT 1`,
   );
   const stmtInsertUsedPayment = db.prepare(`
     INSERT OR IGNORE INTO used_payments (
-      payment_id, payer, amount_raw, asset, tx_hash, snapshot_id, is_external_payer, used_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      payment_id, payer, amount_raw, asset, tx_hash, snapshot_id, is_external_payer, used_at, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const stmtFinalizeUsedPayment = db.prepare(`
+    UPDATE used_payments
+    SET payer = ?, amount_raw = ?, asset = ?, tx_hash = ?, snapshot_id = ?,
+        is_external_payer = ?, used_at = ?, status = 'settled'
+    WHERE payment_id = ? AND status = 'settling'
+  `);
+  const stmtDeleteSettlingPayment = db.prepare(
+    `DELETE FROM used_payments WHERE payment_id = ? AND status = 'settling'`,
+  );
 
   const txMarkPaymentUsed = db.transaction((record: UsedPaymentRecord): boolean => {
     try {
@@ -325,6 +353,7 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
         record.snapshotId,
         record.isExternalPayer ? 1 : 0,
         record.usedAt,
+        'settled',
       );
       return info.changes === 1;
     } catch (error) {
@@ -335,16 +364,81 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
     }
   });
 
+  const txReservePayment = db.transaction(
+    (record: Omit<UsedPaymentRecord, 'txHash'>): 'reserved' | 'settling' | 'settled' => {
+      const existing = stmtHasUsedPayment.get(record.paymentId);
+      if (existing) {
+        return existing.status === 'settling' ? 'settling' : 'settled';
+      }
+      const info = stmtInsertUsedPayment.run(
+        record.paymentId,
+        record.payer,
+        record.amountRaw,
+        record.asset,
+        '',
+        record.snapshotId,
+        record.isExternalPayer ? 1 : 0,
+        record.usedAt,
+        'settling',
+      );
+      if (info.changes === 1) {
+        return 'reserved';
+      }
+      const after = stmtHasUsedPayment.get(record.paymentId);
+      return after?.status === 'settling' ? 'settling' : 'settled';
+    },
+  );
+
   const stmtEnqueueHcs = db.prepare(`
-    INSERT INTO hcs_outbox (type, payload_json, status, attempts, created_at)
-    VALUES (?, ?, 'pending', 0, ?)
+    INSERT INTO hcs_outbox (type, payload_json, status, attempts, created_at, next_retry_at)
+    VALUES (?, ?, 'pending', 0, ?, 0)
   `);
+
+  const txFinalizePaymentAndEnqueueRev = db.transaction(
+    (
+      record: UsedPaymentRecord,
+      revPayload: Record<string, unknown>,
+    ): { finalized: boolean; outboxId: number | null } => {
+      const upd = stmtFinalizeUsedPayment.run(
+        record.payer,
+        record.amountRaw,
+        record.asset,
+        record.txHash,
+        record.snapshotId,
+        record.isExternalPayer ? 1 : 0,
+        record.usedAt,
+        record.paymentId,
+      );
+      if (upd.changes !== 1) {
+        const ins = stmtInsertUsedPayment.run(
+          record.paymentId,
+          record.payer,
+          record.amountRaw,
+          record.asset,
+          record.txHash,
+          record.snapshotId,
+          record.isExternalPayer ? 1 : 0,
+          record.usedAt,
+          'settled',
+        );
+        if (ins.changes !== 1) {
+          return { finalized: false, outboxId: null };
+        }
+      }
+      const outboxInfo = stmtEnqueueHcs.run('rev', JSON.stringify(revPayload), record.usedAt);
+      return { finalized: true, outboxId: Number(outboxInfo.lastInsertRowid) };
+    },
+  );
+
   const stmtGetPendingHcs = db.prepare<[number], HcsOutboxDbRow>(
-    `SELECT id, type, payload_json, status, hcs_sequence, tx_id, attempts, created_at, sent_at
+    `SELECT id, type, payload_json, status, hcs_sequence, tx_id, attempts, created_at, sent_at, next_retry_at
      FROM hcs_outbox
      WHERE status = 'pending'
      ORDER BY id ASC
      LIMIT ?`,
+  );
+  const stmtGetOutboxMeta = db.prepare<[number], { type: string; attempts: number }>(
+    `SELECT type, attempts FROM hcs_outbox WHERE id = ? LIMIT 1`,
   );
   const stmtMarkHcsSent = db.prepare(`
     UPDATE hcs_outbox
@@ -352,13 +446,15 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
         hcs_sequence = ?,
         tx_id = ?,
         attempts = attempts + 1,
-        sent_at = ?
+        sent_at = ?,
+        next_retry_at = 0
     WHERE id = ?
   `);
   const stmtMarkHcsFailed = db.prepare(`
     UPDATE hcs_outbox
-    SET attempts = attempts + 1,
-        status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
+    SET attempts = ?,
+        status = ?,
+        next_retry_at = ?
     WHERE id = ?
   `);
 
@@ -387,15 +483,18 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
      FROM executed_trades
      WHERE ts > ? AND ts <= ?`,
   );
+  const stmtGetLastExecutedTradeTs = db.prepare<[], { last_ts: number | null }>(
+    `SELECT MAX(ts) AS last_ts FROM executed_trades`,
+  );
 
   const stmtAllUsedPayments = db.prepare<[], UsedPaymentDbRow>(
-    `SELECT payer, amount_raw, asset, is_external_payer FROM used_payments`,
+    `SELECT payer, amount_raw, asset, is_external_payer FROM used_payments WHERE status = 'settled'`,
   );
   const stmtCostOutboxRows = db.prepare<[], { payload_json: string }>(
     `SELECT payload_json FROM hcs_outbox WHERE type = 'cost'`,
   );
   const stmtRecentOutboxRows = db.prepare<[number], HcsOutboxDbRow>(
-    `SELECT id, type, payload_json, status, hcs_sequence, tx_id, attempts, created_at, sent_at
+    `SELECT id, type, payload_json, status, hcs_sequence, tx_id, attempts, created_at, sent_at, next_retry_at
      FROM hcs_outbox
      ORDER BY id DESC
      LIMIT ?`,
@@ -458,21 +557,55 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
       return txMarkPaymentUsed(record);
     },
 
+    reservePayment(
+      record: Omit<UsedPaymentRecord, 'txHash'>,
+    ): 'reserved' | 'settling' | 'settled' {
+      return txReservePayment(record);
+    },
+
+    finalizePaymentAndEnqueueRev(
+      record: UsedPaymentRecord,
+      revPayload: Record<string, unknown>,
+    ): { finalized: boolean; outboxId: number | null } {
+      return txFinalizePaymentAndEnqueueRev(record, revPayload);
+    },
+
+    releasePaymentReservation(paymentId: string): void {
+      stmtDeleteSettlingPayment.run(paymentId);
+    },
+
     enqueueHcs(type: HcsMessageType, payload: Record<string, unknown>): number {
       const info = stmtEnqueueHcs.run(type, JSON.stringify(payload), nowUnixSec());
       return Number(info.lastInsertRowid);
     },
 
-    getPendingHcs(limit: number = 20): HcsOutboxRow[] {
-      return stmtGetPendingHcs.all(limit).map(mapOutboxRow);
+    getPendingHcs(limit: number = 20, nowSec?: number): HcsOutboxRow[] {
+      const effectiveNow = nowSec ?? nowUnixSec();
+      const rows = stmtGetPendingHcs.all(limit).map(mapOutboxRow);
+      // Strict FIFO (H4): if head of pending queue is in backoff, later rows must not overtake it
+      if (rows.length === 0 || (rows[0]!.nextRetryAt ?? 0) > effectiveNow) {
+        return [];
+      }
+      return rows.filter((row) => (row.nextRetryAt ?? 0) <= effectiveNow);
     },
 
     markHcsSent(id: number, hcsSequence: number | null, txId: string): void {
       stmtMarkHcsSent.run(hcsSequence, txId, nowUnixSec(), id);
     },
 
-    markHcsFailed(id: number): void {
-      stmtMarkHcsFailed.run(MAX_HCS_ATTEMPTS, id);
+    markHcsFailed(id: number, nowSec?: number): void {
+      const row = stmtGetOutboxMeta.get(id);
+      if (!row) return;
+      const effectiveNow = nowSec ?? nowUnixSec();
+      const nextAttempts = row.attempts + 1;
+      const maxAttempts =
+        row.type === 'beat' ? MAX_BEAT_HCS_ATTEMPTS : MAX_CRITICAL_HCS_ATTEMPTS;
+      const status = nextAttempts >= maxAttempts ? 'failed' : 'pending';
+      const backoffSec = Math.min(
+        HCS_BACKOFF_BASE_SEC * 2 ** Math.min(row.attempts, 6),
+        HCS_BACKOFF_MAX_SEC,
+      );
+      stmtMarkHcsFailed.run(nextAttempts, status, effectiveNow + backoffSec, id);
     },
 
     recordShadowDecision(decision: ShadowDecisionRecord): number {
@@ -499,6 +632,11 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
       const windowStart = effectiveNow - ROLLING_WINDOW_SEC;
       const row = stmtGetRolling24hTradeUsd.get(windowStart, effectiveNow);
       return roundUsd(row?.total ?? 0);
+    },
+
+    getLastExecutedTradeTs(): number | null {
+      const row = stmtGetLastExecutedTradeTs.get();
+      return row?.last_ts ?? null;
     },
 
     recordExecutedTradeUsd(ts: number, amountUsd: number, txId: string): void {

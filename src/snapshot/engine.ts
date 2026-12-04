@@ -131,70 +131,52 @@ async function readChainlinkFeed(
     functionName: 'aggregator',
   });
 
-  const [roundData, aggregatorAddr] = await Promise.all([
+  const [roundData, aggregatorRaw] = await Promise.all([
     readChainlinkRoundData(mirror, proxyAddress, blockNumber),
-    mirror
-      .ethCall(proxyAddress, aggregatorCallData, blockNumber)
-      .then((raw) =>
-        decodeFunctionResult({
-          abi: CHAINLINK_ABI,
-          functionName: 'aggregator',
-          data: raw,
-        }),
-      )
-      .catch(() => null),
+    mirror.ethCall(proxyAddress, aggregatorCallData, blockNumber),
   ]);
 
-  const validAggregator =
-    aggregatorAddr && aggregatorAddr.toLowerCase() !== ZERO_ADDRESS_LOWER ? aggregatorAddr : null;
+  const aggregatorAddr = decodeFunctionResult({
+    abi: CHAINLINK_ABI,
+    functionName: 'aggregator',
+    data: aggregatorRaw,
+  });
 
-  let minAnswer: bigint | undefined;
-  let maxAnswer: bigint | undefined;
-
-  if (validAggregator) {
-    const minCallData = encodeFunctionData({
-      abi: AGGREGATOR_BOUNDS_ABI,
-      functionName: 'minAnswer',
-    });
-    const maxCallData = encodeFunctionData({
-      abi: AGGREGATOR_BOUNDS_ABI,
-      functionName: 'maxAnswer',
-    });
-    const [minRes, maxRes] = await Promise.allSettled([
-      mirror.ethCall(validAggregator, minCallData, blockNumber),
-      mirror.ethCall(validAggregator, maxCallData, blockNumber),
-    ]);
-    if (minRes.status === 'fulfilled') {
-      try {
-        minAnswer = decodeFunctionResult({
-          abi: AGGREGATOR_BOUNDS_ABI,
-          functionName: 'minAnswer',
-          data: minRes.value,
-        });
-      } catch {
-        // Optional aggregator bound
-      }
-    }
-    if (maxRes.status === 'fulfilled') {
-      try {
-        maxAnswer = decodeFunctionResult({
-          abi: AGGREGATOR_BOUNDS_ABI,
-          functionName: 'maxAnswer',
-          data: maxRes.value,
-        });
-      } catch {
-        // Optional aggregator bound
-      }
-    }
+  if (!aggregatorAddr || aggregatorAddr.toLowerCase() === ZERO_ADDRESS_LOWER) {
+    throw new Error(`Chainlink feed ${proxyAddress} returned zero aggregator address`);
   }
+
+  // Fail closed (H5): require minAnswer and maxAnswer circuit-breaker bounds
+  const minCallData = encodeFunctionData({
+    abi: AGGREGATOR_BOUNDS_ABI,
+    functionName: 'minAnswer',
+  });
+  const maxCallData = encodeFunctionData({
+    abi: AGGREGATOR_BOUNDS_ABI,
+    functionName: 'maxAnswer',
+  });
+  const [minRaw, maxRaw] = await Promise.all([
+    mirror.ethCall(aggregatorAddr, minCallData, blockNumber),
+    mirror.ethCall(aggregatorAddr, maxCallData, blockNumber),
+  ]);
+  const minAnswer = decodeFunctionResult({
+    abi: AGGREGATOR_BOUNDS_ABI,
+    functionName: 'minAnswer',
+    data: minRaw,
+  });
+  const maxAnswer = decodeFunctionResult({
+    abi: AGGREGATOR_BOUNDS_ABI,
+    functionName: 'maxAnswer',
+    data: maxRaw,
+  });
 
   return {
     roundId: roundData.roundId.toString(),
     answer: roundData.answer.toString(),
     updatedAt: roundData.updatedAt,
-    ...(validAggregator ? { aggregator: validAggregator } : {}),
-    ...(minAnswer !== undefined ? { minAnswer: minAnswer.toString() } : {}),
-    ...(maxAnswer !== undefined ? { maxAnswer: maxAnswer.toString() } : {}),
+    aggregator: aggregatorAddr,
+    minAnswer: minAnswer.toString(),
+    maxAnswer: maxAnswer.toString(),
   };
 }
 
@@ -333,20 +315,22 @@ export async function buildSnapshot(opts: BuildSnapshotOptions): Promise<SignedS
   const supraAddress = opts.config.supraOracleAddress;
   const thirdExpected = supraAddress !== null;
 
-  const [block, hbarFeed, usdcFeed, twapResult, slot0Result, supraRaw, usdtUsdRaw] =
+  // Pin all source reads to ONE fetched block number (H3) so historical replay matches deterministically.
+  const block = await opts.mirror.getLatestBlockNumber();
+
+  const [hbarFeed, usdcFeed, twapResult, slot0Result, supraRaw, usdtUsdRaw] =
     await Promise.all([
-      opts.mirror.getLatestBlockNumber(),
-      readChainlinkFeed(opts.mirror, net.chainlinkHbarUsd).catch(() => null),
-      readChainlinkFeed(opts.mirror, net.chainlinkUsdcUsd).catch(() => null),
-      readPoolObserve(opts.mirror, net.poolEvm, POOL_TWAP_WINDOW_SEC).catch(() => null),
-      readPoolSlot0(opts.mirror, net.poolEvm).catch(() => null),
+      readChainlinkFeed(opts.mirror, net.chainlinkHbarUsd, block).catch(() => null),
+      readChainlinkFeed(opts.mirror, net.chainlinkUsdcUsd, block).catch(() => null),
+      readPoolObserve(opts.mirror, net.poolEvm, POOL_TWAP_WINDOW_SEC, block).catch(() => null),
+      readPoolSlot0(opts.mirror, net.poolEvm, block).catch(() => null),
       supraAddress
-        ? readSupraRaw(opts.mirror, supraAddress, opts.config.supraHbarUsdtPairId).catch(
+        ? readSupraRaw(opts.mirror, supraAddress, opts.config.supraHbarUsdtPairId, block).catch(
             () => null,
           )
         : Promise.resolve(null),
       supraAddress
-        ? readChainlinkRoundData(opts.mirror, net.chainlinkUsdtUsd).catch(() => null)
+        ? readChainlinkRoundData(opts.mirror, net.chainlinkUsdtUsd, block).catch(() => null)
         : Promise.resolve(null),
     ]);
 
@@ -455,14 +439,26 @@ export async function replaySnapshot(
   let replayedGapOraclePoolBps: number | null = null;
   let gapDeltaBps: number | null = null;
 
+  const staleMaxAgeSec = 25 * 3600;
+  const warnGapBps = 100;
+  const haltGapBps = 250;
+
+  if (snapshot.pool.id !== net.poolEntityId) {
+    errors.push(
+      `Snapshot pool ID "${snapshot.pool.id}" does not match canonical pool "${net.poolEntityId}"`,
+    );
+  }
+
   if (!Number.isInteger(block) || block <= 0) {
     errors.push(`Invalid snapshot block number for replay: ${block}`);
-  } else if (!Number.isInteger(windowSec) || windowSec <= 0) {
-    errors.push(`Invalid snapshot TWAP window for replay: ${windowSec}`);
+  } else if (!Number.isInteger(windowSec) || windowSec !== POOL_TWAP_WINDOW_SEC) {
+    errors.push(
+      `Invalid snapshot TWAP window for replay: expected ${POOL_TWAP_WINDOW_SEC}s, got ${windowSec}`,
+    );
   } else {
     const [hbarRes, usdcRes, twapRes] = await Promise.allSettled([
-      readChainlinkRoundData(opts.mirror, net.chainlinkHbarUsd, block),
-      readChainlinkRoundData(opts.mirror, net.chainlinkUsdcUsd, block),
+      readChainlinkFeed(opts.mirror, net.chainlinkHbarUsd, block),
+      readChainlinkFeed(opts.mirror, net.chainlinkUsdcUsd, block),
       readPoolObserve(opts.mirror, net.poolEvm, windowSec, block),
     ]);
 
@@ -475,19 +471,47 @@ export async function replaySnapshot(
       errors.push(`Replay USDC/USD read failed at block ${block}: ${msg}`);
     }
 
+    let replayedHbar: ChainlinkReading | null = null;
+    let replayedUsdc: ChainlinkReading | null = null;
+
     if (hbarRes.status === 'fulfilled' && usdcRes.status === 'fulfilled') {
-      if (hbarRes.value.answer <= 0n || usdcRes.value.answer <= 0n) {
+      replayedHbar = hbarRes.value;
+      replayedUsdc = usdcRes.value;
+      const hbarAns = BigInt(replayedHbar.answer);
+      const usdcAns = BigInt(replayedUsdc.answer);
+      if (hbarAns <= 0n || usdcAns <= 0n) {
         errors.push(`Replayed Chainlink answers were non-positive at block ${block}`);
       } else {
-        const oracle = computeOraclePriceUsdc(hbarRes.value.answer, usdcRes.value.answer);
+        const oracle = computeOraclePriceUsdc(hbarAns, usdcAns);
         replayedOraclePriceUsdc = oracle.priceDecimal;
         replayedOraclePriceNum = oracle.priceNumber;
+
+        if (replayedHbar.answer !== snapshot.oracle.hbarUsd.answer) {
+          errors.push(
+            `Replayed HBAR/USD answer (${replayedHbar.answer}) differs from signed (${snapshot.oracle.hbarUsd.answer})`,
+          );
+        }
+        if (replayedUsdc.answer !== snapshot.oracle.usdcUsd.answer) {
+          errors.push(
+            `Replayed USDC/USD answer (${replayedUsdc.answer}) differs from signed (${snapshot.oracle.usdcUsd.answer})`,
+          );
+        }
+        if (replayedOraclePriceUsdc !== snapshot.oracle.priceUsdc) {
+          errors.push(
+            `Replayed oracle price (${replayedOraclePriceUsdc}) differs from signed (${snapshot.oracle.priceUsdc})`,
+          );
+        }
       }
     }
 
     if (twapRes.status === 'fulfilled') {
       replayedTwapPriceUsdc = twapRes.value.twapDecimal;
       replayedTwapPriceNum = twapRes.value.twapNumber;
+      if (Math.abs(twapRes.value.meanTick - snapshot.pool.meanTick) > 1) {
+        errors.push(
+          `Replayed pool meanTick (${twapRes.value.meanTick}) differs from signed (${snapshot.pool.meanTick})`,
+        );
+      }
     } else {
       const msg = twapRes.reason instanceof Error ? twapRes.reason.message : String(twapRes.reason);
       errors.push(`Replay pool observe() failed at block ${block}: ${msg}`);
@@ -507,13 +531,59 @@ export async function replaySnapshot(
         );
       }
     }
+
+    // Verify verdict consistency against replayed staleness, bounds, and gap thresholds (H3)
+    if (replayedHbar && replayedUsdc) {
+      const hbarStale =
+        replayedHbar.updatedAt <= 0 ||
+        replayedHbar.updatedAt > snapshot.ts + FUTURE_TIMESTAMP_SKEW_SEC ||
+        snapshot.ts - replayedHbar.updatedAt > staleMaxAgeSec;
+      const usdcStale =
+        replayedUsdc.updatedAt <= 0 ||
+        replayedUsdc.updatedAt > snapshot.ts + FUTURE_TIMESTAMP_SKEW_SEC ||
+        snapshot.ts - replayedUsdc.updatedAt > staleMaxAgeSec;
+
+      const isBoundHit = (f: ChainlinkReading): boolean => {
+        const ans = BigInt(f.answer);
+        if (f.minAnswer !== undefined && ans <= BigInt(f.minAnswer)) return true;
+        if (f.maxAnswer !== undefined && ans >= BigInt(f.maxAnswer)) return true;
+        return false;
+      };
+
+      if (hbarStale || usdcStale) {
+        if (snapshot.status !== 'halt' || snapshot.reason !== 'STALE_ORACLE') {
+          errors.push(
+            `Replayed feeds are stale at snapshot ts ${snapshot.ts}, expected halt/STALE_ORACLE but signed ${snapshot.status}/${snapshot.reason}`,
+          );
+        }
+      } else if (isBoundHit(replayedHbar) || isBoundHit(replayedUsdc)) {
+        if (snapshot.status !== 'halt' || snapshot.reason !== 'BOUND_HIT') {
+          errors.push(
+            `Replayed feed hit aggregator bound, expected halt/BOUND_HIT but signed ${snapshot.status}/${snapshot.reason}`,
+          );
+        }
+      } else if (replayedGapOraclePoolBps !== null) {
+        if (replayedGapOraclePoolBps >= haltGapBps) {
+          if (snapshot.status !== 'halt' || snapshot.reason !== 'GAP_HALT') {
+            errors.push(
+              `Replayed gap ${replayedGapOraclePoolBps} bps >= ${haltGapBps}, expected halt/GAP_HALT but signed ${snapshot.status}/${snapshot.reason}`,
+            );
+          }
+        } else if (replayedGapOraclePoolBps >= warnGapBps && snapshot.status === 'ok') {
+          errors.push(
+            `Replayed gap ${replayedGapOraclePoolBps} bps >= ${warnGapBps} contradicts signed status "ok"`,
+          );
+        }
+      }
+    }
   }
 
   const verified =
     signatureValid &&
     sigCheck.signerMatchesExpected !== false &&
     gapDeltaBps !== null &&
-    gapDeltaBps <= 1;
+    gapDeltaBps <= 1 &&
+    errors.length === 0;
 
   return {
     snapshotId: snapshot.id,

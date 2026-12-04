@@ -19,12 +19,20 @@ const RUNWAY_PAUSE_DAYS = 7;
 const POOL_FEE_BPS = 15;
 const QUOTE_SLIPPAGE_BPS = 30;
 const MAX_REASON_CHARS = 280;
+const DEFAULT_TRADE_COOLDOWN_SEC = 1800; // 30 minutes anti-churn cooldown
 
 export interface ClampedDecisionWithControl extends ClampedDecision {
   shouldStopLoop: boolean;
 }
 
-export type ClampConfig = Pick<AssayConfig, 'maxTradeUsd' | 'maxDailyUsd' | 'guardFloorBps'>;
+export type ClampConfig = Pick<AssayConfig, 'maxTradeUsd' | 'maxDailyUsd' | 'guardFloorBps'> & {
+  tradeCooldownSec?: number;
+  nowSec?: number;
+};
+
+function sanitizeReasonText(raw: string): string {
+  return raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 function parseDecimalToScale8(decimal: string): bigint {
   const trimmed = decimal.trim();
@@ -51,9 +59,10 @@ function makeHoldResult(
   shouldStopLoop: boolean,
   overrideReason?: string,
 ): ClampedDecisionWithControl {
-  const reason = (
+  const safeOriginalReason = sanitizeReasonText(original.reason);
+  const reason = sanitizeReasonText(
     overrideReason ??
-    (clampReasons.length > 0 ? `${clampReasons.join('; ')}: ${original.reason}` : original.reason)
+      (clampReasons.length > 0 ? `${clampReasons.join('; ')}: ${safeOriginalReason}` : safeOriginalReason),
   ).slice(0, MAX_REASON_CHARS);
 
   return {
@@ -123,6 +132,19 @@ export function clampDecision(
       false,
       decision.reason,
     );
+  }
+
+  // 4b. Anti-churn trade cooldown (M3: limits repeated buy/sell fee bleed from prompt-injected data)
+  const cooldownSec = config.tradeCooldownSec ?? DEFAULT_TRADE_COOLDOWN_SEC;
+  const effectiveNow = config.nowSec ?? snapshot.ts;
+  if (
+    cooldownSec > 0 &&
+    portfolio.lastTradeAtSec != null &&
+    Number.isFinite(portfolio.lastTradeAtSec) &&
+    effectiveNow >= portfolio.lastTradeAtSec &&
+    effectiveNow - portfolio.lastTradeAtSec < cooldownSec
+  ) {
+    return makeHoldResult(decision, true, ['TRADE_COOLDOWN'], false, 'TRADE_COOLDOWN');
   }
 
   // 5. Rolling 24h daily cap & per-trade cap
@@ -250,6 +272,7 @@ export function clampDecision(
   const effectiveMinOutRaw = minOutQuoteRaw > oracleFloorRaw ? minOutQuoteRaw : oracleFloorRaw;
 
   const clamped = clampReasons.length > 0;
+  const safeReason = sanitizeReasonText(decision.reason);
   return {
     original: decision,
     final: {
@@ -257,8 +280,8 @@ export function clampDecision(
       sellHbar: decision.sellHbar,
       amountUsd,
       reason: (clamped
-        ? `${clampReasons.join('; ')}: ${decision.reason}`
-        : decision.reason
+        ? `${clampReasons.join('; ')}: ${safeReason}`
+        : safeReason
       ).slice(0, MAX_REASON_CHARS),
     },
     clamped,

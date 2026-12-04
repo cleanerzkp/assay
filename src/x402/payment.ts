@@ -298,18 +298,28 @@ export function createX402FacilitatorClient(
       paymentPayload: X402PaymentPayload,
       paymentRequirements: X402PaymentRequirements,
     ): Promise<X402SettleResponse> {
-      const { response, body } = await postOrGetWithFallback('/settle', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          x402Version: 2,
-          paymentPayload,
-          paymentRequirements,
-        }),
-      });
+      // HARD RULE (C1): Never fail over /settle across facilitators with different feePayers.
+      let response: Response;
+      let body: unknown;
+      try {
+        response = await fetchFn(`${primary}/settle`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            x402Version: 2,
+            paymentPayload,
+            paymentRequirements,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        body = await safeReadJson(response);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        throw new Error(`Primary facilitator /settle failed: ${msg}`);
+      }
 
       const obj =
         body !== null && typeof body === 'object'
@@ -469,22 +479,38 @@ function canonicalizeJson(value: unknown): string {
     .join(',')}}`;
 }
 
+function decodeCanonicalBase64Bytes(raw: string): Buffer | null {
+  const compact = raw.replace(/\s+/g, '');
+  if (!compact) return null;
+  const standard = compact.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(standard)) {
+    return null;
+  }
+  const padLen = (4 - (standard.length % 4)) % 4;
+  const padded = standard + '='.repeat(padLen);
+  const bytes = Buffer.from(padded, 'base64');
+  return bytes.length > 0 ? bytes : null;
+}
+
 export function deriveDeterministicPaymentId(
   paymentPayload: X402PaymentPayload,
-  verifiedPayer?: string | null,
+  _verifiedPayer?: string | null,
 ): string {
-  const payer = (verifiedPayer ?? paymentPayload.payer ?? 'unknown').trim();
   const tx = paymentPayload.payload.transaction;
   const hash = createHash('sha256');
 
   if (typeof tx === 'string' && tx.trim().length > 0) {
-    // Bind directly to the signed Hedera TransferTransaction bytes + payer so
-    // mutating non-signed wrapper metadata cannot bypass replay detection.
-    hash.update(`hedera-exact-tx|${payer}|${tx.trim()}`);
+    // Bind directly to canonical raw transaction bytes (independent of base64/url
+    // encoding variants and untrusted client-supplied wrapper fields like payer).
+    const canonicalBytes = decodeCanonicalBase64Bytes(tx);
+    hash.update('hedera-exact-tx|');
+    if (canonicalBytes) {
+      hash.update(canonicalBytes);
+    } else {
+      hash.update(tx.replace(/\s+/g, ''));
+    }
   } else {
-    hash.update(
-      `x402-payload|${payer}|${canonicalizeJson(paymentPayload.payload)}`,
-    );
+    hash.update(`x402-payload|${canonicalizeJson(paymentPayload.payload)}`);
   }
 
   return `pay_${hash.digest('hex')}`;
@@ -530,6 +556,7 @@ export async function verifyAndSettlePayment(opts: {
   facilitator: X402FacilitatorClient;
   store: IAssayStore;
   snapshotId: string;
+  snapshotDigest?: string;
   traderAccountId: string | null;
   testBuyerAccountId: string | null;
   nowSec?: number;
@@ -540,6 +567,7 @@ export async function verifyAndSettlePayment(opts: {
     facilitator,
     store,
     snapshotId,
+    snapshotDigest,
     traderAccountId,
     testBuyerAccountId,
   } = opts;
@@ -610,7 +638,19 @@ export async function verifyAndSettlePayment(opts: {
     }
   }
 
-  // 1. Verify payment with facilitator (read-only)
+  // 1. Derive canonical paymentId and fast-reject known replays before calling facilitator
+  const paymentId = deriveDeterministicPaymentId(paymentPayload);
+  if (store.hasUsedPayment(paymentId)) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'PAYMENT_REPLAY',
+      paymentId,
+      reason: 'Payment has already been redeemed',
+    };
+  }
+
+  // 2. Verify payment with facilitator (read-only)
   let verifyRes: X402VerifyResponse;
   try {
     verifyRes = await facilitator.verify(paymentPayload, requirements);
@@ -632,32 +672,54 @@ export async function verifyAndSettlePayment(opts: {
     };
   }
 
-  // 2. Derive deterministic paymentId and reject replays BEFORE settling
-  const paymentId = deriveDeterministicPaymentId(paymentPayload, verifyRes.payer);
-  if (store.hasUsedPayment(paymentId)) {
+  const usedAt = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const preliminaryPayer = (verifyRes.payer ?? paymentPayload.payer ?? 'unknown').trim();
+  const preliminaryExternal = isExternalPayerAccount(preliminaryPayer, {
+    traderAccountId,
+    testBuyerAccountId,
+  });
+
+  // 3. Atomically reserve paymentId as 'settling' BEFORE calling facilitator.settle()
+  //    to prevent concurrent double-settlement races.
+  const reservation = store.reservePayment({
+    paymentId,
+    payer: preliminaryPayer,
+    amountRaw: requirements.amount,
+    asset: requirements.asset,
+    snapshotId,
+    isExternalPayer: preliminaryExternal,
+    usedAt,
+  });
+  if (reservation !== 'reserved') {
     return {
       ok: false,
       httpStatus: 409,
       code: 'PAYMENT_REPLAY',
       paymentId,
-      reason: 'Payment has already been redeemed',
+      reason:
+        reservation === 'settling'
+          ? 'Payment settlement is already in progress'
+          : 'Payment has already been redeemed',
     };
   }
 
-  // 3. Settle with facilitator
+  // 4. Settle with primary facilitator (no cross-facilitator failover)
   let settleRes: X402SettleResponse;
   try {
     settleRes = await facilitator.settle(paymentPayload, requirements);
   } catch (error) {
+    // Keep 'settling' reservation on network timeout/error because settlement may have landed on-chain.
     return {
       ok: false,
       httpStatus: 502,
       code: 'FACILITATOR_ERROR',
+      paymentId,
       reason: error instanceof Error ? error.message : String(error),
     };
   }
 
   if (!settleRes.success) {
+    store.releasePaymentReservation(paymentId);
     return {
       ok: false,
       httpStatus: 402,
@@ -666,27 +728,61 @@ export async function verifyAndSettlePayment(opts: {
     };
   }
 
+  if (settleRes.network && settleRes.network !== requirements.network) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      code: 'FACILITATOR_ERROR',
+      paymentId,
+      reason: `Facilitator settled on unexpected network "${settleRes.network}" (expected "${requirements.network}")`,
+    };
+  }
+
+  const txHash = settleRes.transaction?.trim() ?? '';
+  if (!txHash) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      code: 'FACILITATOR_ERROR',
+      paymentId,
+      reason: 'Facilitator returned success without a transaction identifier',
+    };
+  }
+
   const payer = (settleRes.payer ?? verifyRes.payer ?? paymentPayload.payer ?? 'unknown').trim();
-  const txHash = (settleRes.transaction ?? paymentId).trim();
   const isExternalPayer = isExternalPayerAccount(payer, {
     traderAccountId,
     testBuyerAccountId,
   });
-  const usedAt = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const amountUsd = Math.round((Number(requirements.amount) / 1_000_000) * 1_000_000) / 1_000_000;
 
-  // 4. Atomically record payment used in SQLite BEFORE delivering snapshot
-  const markedFirstTime = store.markPaymentUsed({
-    paymentId,
-    payer,
-    amountRaw: requirements.amount,
-    asset: requirements.asset,
-    txHash,
-    snapshotId,
-    isExternalPayer,
-    usedAt,
-  });
+  // 5. Atomically finalize payment 'settled' AND enqueue HCS 'rev' in ONE SQLite transaction
+  //    BEFORE delivering the signed snapshot.
+  const { finalized } = store.finalizePaymentAndEnqueueRev(
+    {
+      paymentId,
+      payer,
+      amountRaw: requirements.amount,
+      asset: requirements.asset,
+      txHash,
+      snapshotId,
+      isExternalPayer,
+      usedAt,
+    },
+    {
+      ts: usedAt,
+      payer,
+      amountRaw: requirements.amount,
+      amountUsd,
+      asset: requirements.asset,
+      txHash,
+      snapshotId,
+      ...(snapshotDigest ? { digest: snapshotDigest } : {}),
+      isExternalPayer,
+    },
+  );
 
-  if (!markedFirstTime) {
+  if (!finalized) {
     return {
       ok: false,
       httpStatus: 409,
@@ -696,7 +792,6 @@ export async function verifyAndSettlePayment(opts: {
     };
   }
 
-  const amountUsd = Math.round((Number(requirements.amount) / 1_000_000) * 1_000_000) / 1_000_000;
   const paymentResponseHeader = encodePaymentResponseHeader({
     success: true,
     transaction: txHash,

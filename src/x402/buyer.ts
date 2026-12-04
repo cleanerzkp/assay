@@ -7,11 +7,58 @@ import { parseHederaPrivateKey } from '../hcs/outbox.js';
 import type { HederaNetwork, IAssayStore } from '../types.js';
 import { getHederaCaip2Network, getUsdcAssetId } from './payment.js';
 
+export const DEFAULT_MAX_BUY_AMOUNT_USDC_RAW = 50_000n; // $0.05 USDC hard cap per call
+
 export interface HederaX402FetchOptions {
   accountId: string;
   privateKey: string;
   network: HederaNetwork;
   baseFetch?: typeof fetch;
+  /** Maximum raw USDC amount (6 dec) allowed per x402 purchase (default 50_000n = $0.05) */
+  maxAmountUsdcRaw?: bigint;
+}
+
+interface VerifiedChallengeRecord {
+  amountRaw: bigint;
+  asset: string;
+  payTo: string;
+}
+
+const verifiedChargesByFetch = new WeakMap<typeof fetch, VerifiedChallengeRecord>();
+
+function parsePaymentRequiredAccepts(
+  rawHeader: string,
+): Array<{ network?: string; asset?: string; amount?: string; payTo?: string }> | null {
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return null;
+  let parsed: unknown = null;
+  try {
+    parsed = trimmed.startsWith('{')
+      ? JSON.parse(trimmed)
+      : JSON.parse(
+          Buffer.from(trimmed.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'),
+        );
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const accepts = (parsed as { accepts?: unknown }).accepts;
+  return Array.isArray(accepts)
+    ? (accepts as Array<{ network?: string; asset?: string; amount?: string; payTo?: string }>)
+    : null;
+}
+
+function assertAllowedExternalUrl(rawUrl: string): void {
+  const parsed = new URL(rawUrl);
+  const isLocal =
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+    throw new Error(`Refusing external x402 purchase over disallowed protocol: ${parsed.protocol}`);
+  }
 }
 
 export interface BuyExternalX402InputOptions {
@@ -89,13 +136,79 @@ export function createHederaX402Fetch(opts: HederaX402FetchOptions): typeof fetc
       `Buyer accountId must be a valid Hedera 0.0.x account ID: got "${opts.accountId}"`,
     );
   }
+  const maxAmountUsdcRaw = opts.maxAmountUsdcRaw ?? DEFAULT_MAX_BUY_AMOUNT_USDC_RAW;
+  if (maxAmountUsdcRaw <= 0n) {
+    throw new Error(`maxAmountUsdcRaw must be positive, got ${maxAmountUsdcRaw}`);
+  }
+
   const privateKey = parseHederaPrivateKey(opts.privateKey);
   const caip2Network = getHederaCaip2Network(opts.network);
+  const expectedAsset = getUsdcAssetId(opts.network);
   const signer = createClientHederaSigner(opts.accountId.trim(), privateKey, {
     network: caip2Network,
   });
-  const client = new x402Client().register('hedera:*', new ExactHederaScheme(signer));
-  return wrapFetchWithPayment(opts.baseFetch ?? fetch, client);
+  const client = new x402Client().register(caip2Network, new ExactHederaScheme(signer));
+  const underlyingFetch = opts.baseFetch ?? fetch;
+
+  let wrappedFetch!: typeof fetch;
+  const guardedBaseFetch: typeof fetch = async (input, init) => {
+    const response = await underlyingFetch(input, init);
+    if (response.status === 402) {
+      const challengeHeader =
+        response.headers.get('PAYMENT-REQUIRED') ??
+        response.headers.get('X-PAYMENT-REQUIRED');
+      const accepts = challengeHeader ? parsePaymentRequiredAccepts(challengeHeader) : null;
+      if (!accepts || accepts.length === 0) {
+        throw new Error(
+          'X402_SPEND_CAP_EXCEEDED: 402 response missing parseable PAYMENT-REQUIRED accepts list',
+        );
+      }
+
+      const matching = accepts.filter(
+        (entry) => entry.network === caip2Network && entry.asset === expectedAsset,
+      );
+      if (matching.length === 0) {
+        throw new Error(
+          `X402_SPEND_CAP_EXCEEDED: no 402 option matches ${caip2Network} / ${expectedAsset}`,
+        );
+      }
+
+      let chosen: VerifiedChallengeRecord | null = null;
+      let minSeenRaw: bigint | null = null;
+      for (const entry of matching) {
+        if (typeof entry.amount !== 'string') continue;
+        let amt: bigint;
+        try {
+          amt = BigInt(entry.amount);
+        } catch {
+          continue;
+        }
+        if (amt <= 0n) continue;
+        if (minSeenRaw === null || amt < minSeenRaw) {
+          minSeenRaw = amt;
+        }
+        if (amt <= maxAmountUsdcRaw && (!chosen || amt < chosen.amountRaw)) {
+          chosen = {
+            amountRaw: amt,
+            asset: expectedAsset,
+            payTo: typeof entry.payTo === 'string' ? entry.payTo : '',
+          };
+        }
+      }
+
+      if (!chosen) {
+        throw new Error(
+          `X402_SPEND_CAP_EXCEEDED: requested amount ${minSeenRaw?.toString() ?? 'unknown'} exceeds max cap ${maxAmountUsdcRaw.toString()}`,
+        );
+      }
+
+      verifiedChargesByFetch.set(wrappedFetch, chosen);
+    }
+    return response;
+  };
+
+  wrappedFetch = wrapFetchWithPayment(guardedBaseFetch, client);
+  return wrappedFetch;
 }
 
 export async function buyExternalX402Input(
@@ -112,6 +225,9 @@ export async function buyExternalX402Input(
     timeoutMs = 15_000,
   } = opts;
 
+  assertAllowedExternalUrl(url);
+  verifiedChargesByFetch.delete(fetchWithPayment);
+
   const response = await fetchWithPayment(url, {
     method: 'GET',
     headers: {
@@ -119,6 +235,9 @@ export async function buyExternalX402Input(
     },
     signal: AbortSignal.timeout(timeoutMs),
   });
+
+  const verifiedCharge = verifiedChargesByFetch.get(fetchWithPayment) ?? null;
+  verifiedChargesByFetch.delete(fetchWithPayment);
 
   if (!response.ok) {
     throw new Error(
@@ -138,15 +257,21 @@ export async function buyExternalX402Input(
   const receipt = decodePaymentResponseHeader(paymentHeader);
 
   const fetchedAt = Math.floor(Date.now() / 1000);
+  // Prefer caller override -> locally verified 402 signed challenge amount -> untrusted receipt fallback
+  const verifiedAmountUsd = verifiedCharge
+    ? Math.round((Number(verifiedCharge.amountRaw) / 1_000_000) * 1_000_000) / 1_000_000
+    : null;
   const amountUsd =
     amountUsdOverride !== undefined
       ? amountUsdOverride
-      : receipt.amountUsd !== null
-        ? receipt.amountUsd
-        : paymentHeader
-          ? 0.01
-          : 0;
-  const asset = opts.asset ?? receipt.asset ?? getUsdcAssetId(network);
+      : verifiedAmountUsd !== null
+        ? verifiedAmountUsd
+        : receipt.amountUsd !== null
+          ? receipt.amountUsd
+          : paymentHeader
+            ? 0.01
+            : 0;
+  const asset = opts.asset ?? verifiedCharge?.asset ?? receipt.asset ?? getUsdcAssetId(network);
 
   const hcsOutboxId = store.enqueueHcs('cost', {
     ts: fetchedAt,

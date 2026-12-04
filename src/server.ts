@@ -38,6 +38,12 @@ import {
 } from './x402/index.js';
 
 const FRESH_SNAPSHOT_MAX_AGE_SEC = 120;
+const MAX_JSON_BODY_BYTES = 64 * 1024; // 64 KB hard limit on POST /v1/verify & /mcp
+const DEFAULT_ENS_CACHE_TTL_MS = 60_000;
+const MAX_ENS_CACHE_ENTRIES = 64;
+const DEFAULT_RATE_LIMIT_MAX_PER_MIN = 60;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_RATE_LIMIT_BUCKETS = 1024;
 
 export interface AssayServerDeps {
   config: AssayConfig;
@@ -49,6 +55,8 @@ export interface AssayServerDeps {
   startedAtMs?: number;
   nowSec?: () => number;
   getRunwayDays?: () => number | null;
+  ensCacheTtlMs?: number;
+  rateLimitMaxPerMin?: number;
   buildFreshSnapshot?: () => Promise<SignedSnapshot>;
   replaySnapshotFn?: (
     snapshot: SignedSnapshot,
@@ -113,12 +121,67 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     );
 
   const renderPage = deps.renderPageFn ?? renderLivePage;
-  const resolveEns =
+  const ensCacheTtlMs = deps.ensCacheTtlMs ?? DEFAULT_ENS_CACHE_TTL_MS;
+  const rateLimitMaxPerMin = deps.rateLimitMaxPerMin ?? DEFAULT_RATE_LIMIT_MAX_PER_MIN;
+
+  const rawResolveEns =
     deps.resolveEnsFn ??
     ((name: string) =>
       resolveAssayEns(name, config.sepoliaRpcUrl, undefined, {
         erc8004AgentId: config.erc8004AgentId,
       }));
+
+  // Bounded TTL cache for Sepolia ENSv2 resolution (M2: stops 19-RPC amplification)
+  const ensCache = new Map<string, { value: EnsResolution; expiresAt: number }>();
+  const resolveEns = async (name: string): Promise<EnsResolution> => {
+    const key = name.trim().toLowerCase();
+    const now = Date.now();
+    if (ensCacheTtlMs > 0) {
+      const cached = ensCache.get(key);
+      if (cached && cached.expiresAt > now) {
+        return cached.value;
+      }
+      if (cached) ensCache.delete(key);
+    }
+    const result = await rawResolveEns(name);
+    if (ensCacheTtlMs > 0) {
+      if (ensCache.size >= MAX_ENS_CACHE_ENTRIES) {
+        const oldestKey = ensCache.keys().next().value;
+        if (oldestKey !== undefined) ensCache.delete(oldestKey);
+      }
+      ensCache.set(key, { value: result, expiresAt: now + ensCacheTtlMs });
+    }
+    return result;
+  };
+
+  // Lightweight per-IP rate limiter for RPC-backed public endpoints (M2)
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  function isRateLimited(clientKey: string): boolean {
+    if (rateLimitMaxPerMin <= 0) return false;
+    const now = Date.now();
+    const bucket = rateBuckets.get(clientKey);
+    if (!bucket || bucket.resetAt <= now) {
+      if (rateBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldest = rateBuckets.keys().next().value;
+        if (oldest !== undefined) rateBuckets.delete(oldest);
+      }
+      rateBuckets.set(clientKey, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+      return false;
+    }
+    bucket.count += 1;
+    return bucket.count > rateLimitMaxPerMin;
+  }
+
+  function extractClientKey(headers: Headers): string {
+    const xff = headers.get('x-forwarded-for');
+    if (xff) {
+      const first = xff.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    const xRealIp = headers.get('x-real-ip')?.trim();
+    if (xRealIp) return xRealIp;
+    return 'local';
+  }
 
   const verifyAndReplay =
     deps.replaySnapshotFn ??
@@ -240,6 +303,32 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     return c.json({ error: message }, 500);
   });
 
+  // Rate limit + 64KB body cap on RPC-backed / POST endpoints (M2)
+  for (const path of ['/v1/ens/resolve', '/v1/verify', '/v1/verify/:id', '/mcp']) {
+    app.use(path, async (c, next) => {
+      if (isRateLimited(extractClientKey(c.req.raw.headers))) {
+        return c.json({ error: 'Too many requests; retry shortly' }, 429);
+      }
+      if (c.req.method === 'POST') {
+        const contentLen = Number(c.req.header('content-length') ?? '0');
+        if (Number.isFinite(contentLen) && contentLen > MAX_JSON_BODY_BYTES) {
+          return c.json(
+            { error: `Payload too large (max ${MAX_JSON_BODY_BYTES} bytes)` },
+            413,
+          );
+        }
+        const cloneText = await c.req.raw.clone().arrayBuffer();
+        if (cloneText.byteLength > MAX_JSON_BODY_BYTES) {
+          return c.json(
+            { error: `Payload too large (max ${MAX_JSON_BODY_BYTES} bytes)` },
+            413,
+          );
+        }
+      }
+      await next();
+    });
+  }
+
   const basePageOptions = (): LivePageRenderOptions => ({
     ensName: config.ensName,
     publicBaseUrl: config.publicBaseUrl,
@@ -335,6 +424,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       facilitator,
       store,
       snapshotId: snapshot.id,
+      snapshotDigest: snapshot.digest,
       traderAccountId: config.traderAccountId,
       testBuyerAccountId: config.testBuyerAccountId,
       nowSec,
@@ -355,24 +445,11 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       );
     }
 
-    // Payment has been atomically marked used in SQLite BEFORE delivering snapshot.
-    // Deliver 200 OK signed snapshot with PAYMENT-RESPONSE header, then enqueue HCS `rev`
-    // and trigger non-blocking outbox drain so HTTP response is never delayed by HCS.
+    // Payment AND HCS 'rev' outbox row were atomically committed in ONE SQLite transaction
+    // BEFORE delivering the snapshot (C1). Trigger non-blocking outbox drain now.
     c.header('PAYMENT-RESPONSE', settlement.paymentResponseHeader);
     c.header('Cache-Control', 'no-store');
     const response = c.json(snapshot, 200);
-
-    store.enqueueHcs('rev', {
-      ts: nowSec,
-      payer: settlement.payer,
-      amountRaw: settlement.amountRaw,
-      amountUsd: settlement.amountUsd,
-      asset: settlement.asset,
-      txHash: settlement.txHash,
-      snapshotId: snapshot.id,
-      digest: snapshot.digest,
-      isExternalPayer: settlement.isExternalPayer,
-    });
     deps.outboxDrainer?.trigger();
 
     return response;
@@ -692,7 +769,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     const latestSnapshotAgeSec = latest
       ? Math.max(0, nowSec - latest.ts)
       : null;
-    const pendingHcsCount = store.getPendingHcs(1000).length;
+    const pendingHcsCount = store.getPendingHcs(1000, nowSec + 86_400).length;
 
     c.header('Cache-Control', 'no-store');
     return c.json(
@@ -700,6 +777,8 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
         ok: true,
         network: config.network,
         uptimeSec,
+        refereeConfigured: Boolean(effectiveRefereeKey),
+        refereeSigner: refereeAddress,
         latestSnapshotId: latest?.id ?? null,
         latestSnapshotAgeSec,
         pendingHcsCount,

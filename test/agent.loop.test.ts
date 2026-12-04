@@ -70,6 +70,19 @@ function createMemoryStore(): {
       usedPayments.add(record.paymentId);
       return true;
     },
+    reservePayment(record) {
+      if (usedPayments.has(record.paymentId)) return 'settled';
+      usedPayments.add(record.paymentId);
+      return 'reserved';
+    },
+    finalizePaymentAndEnqueueRev(record, revPayload) {
+      usedPayments.add(record.paymentId);
+      const outboxId = store.enqueueHcs('rev', revPayload);
+      return { finalized: true, outboxId };
+    },
+    releasePaymentReservation(paymentId) {
+      usedPayments.delete(paymentId);
+    },
     enqueueHcs(type: HcsMessageType, payload: Record<string, unknown>) {
       const id = hcsOutbox.length + 1;
       hcsOutbox.push({
@@ -116,6 +129,10 @@ function createMemoryStore(): {
       return executedTrades
         .filter((t) => t.ts >= cutoff)
         .reduce((sum, t) => sum + t.amountUsd, 0);
+    },
+    getLastExecutedTradeTs() {
+      if (executedTrades.length === 0) return null;
+      return Math.max(...executedTrades.map((t) => t.ts));
     },
     recordExecutedTradeUsd(ts, amountUsd, txId) {
       executedTrades.push({ ts, amountUsd, txId });

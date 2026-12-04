@@ -209,28 +209,32 @@ describe('SQLite store and HCS outbox', () => {
       }),
     };
 
+    let retryClock = 1_700_000_300;
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       const res = await drainHcsOutbox({
         store,
         topicId: '0.0.888888',
         publisher: failingPublisher,
+        nowSec: retryClock,
       });
       expect(res.failed).toBe(1);
-      const pending = store.getPendingHcs();
+      retryClock += 1_000;
+      const pending = store.getPendingHcs(20, retryClock);
       expect(pending).toHaveLength(1);
       expect(pending[0]?.id).toBe(failRowId);
       expect(pending[0]?.attempts).toBe(attempt);
       expect(pending[0]?.status).toBe('pending');
     }
 
-    // 5th failure transitions row to 'failed' and keeps it in ledger audit history
+    // 5th failure transitions ephemeral 'beat' row to 'failed' and keeps it in ledger audit history
     const fifthRes = await drainHcsOutbox({
       store,
       topicId: '0.0.888888',
       publisher: failingPublisher,
+      nowSec: retryClock,
     });
     expect(fifthRes.failed).toBe(1);
-    expect(store.getPendingHcs()).toHaveLength(0);
+    expect(store.getPendingHcs(20, retryClock + 10_000)).toHaveLength(0);
 
     const summary = store.getLedgerSummary({
       network: 'mainnet',
