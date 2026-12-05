@@ -1,7 +1,7 @@
 # Assay — 3:00 ETHGlobal Demo Script & Recording Checklist
 
 > **Target Runtime:** Exactly **3:00 (180 seconds)** at **1x real speed**
-> **Spoken Word Count:** ~417 words (**~139 words per minute** — natural human pace with clean click pauses)
+> **Spoken Word Count:** 393 whitespace words (**~131 wpm**; ~140+ spoken syllables/min including `0.0.x` IDs — comfortable human pace with click pauses)
 > **Style:** Live screen capture, own human voice, crisp 1080p browser/terminal layout
 
 ---
@@ -23,7 +23,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ## Timed Shot List & Spoken Script (0:00 – 3:00)
 
-### 0:00 – 0:20 · Hook & Thesis (20s · ~51 words)
+### 0:00 – 0:20 · Hook & Thesis (20s · 53 words)
 
 - **Visual Action:**
   - `0:00` Start on **Tab 1 (`https://assay.assayhbar.com`)** showing the top **Calibration Bench** hero (`OK` verdict seal, live prices, Vernier divergence ruler).
@@ -33,7 +33,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 0:20 – 0:55 · ENSv2 Identity, Divergence Gauge & 1-Click Mirror Node Replay (35s · ~88 words)
+### 0:20 – 0:55 · ENSv2 Identity, Divergence Gauge & 1-Click Mirror Node Replay (35s · 84 words)
 
 - **Visual Action:**
   - `0:20` Scroll slightly or point to **ENS identity and fleet trace** (`referee.*` and `trader.*` subnames, ENSIP-25/31 records) resolved live via `Resolve name`.
@@ -45,7 +45,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 0:55 – 1:25 · Live x402 Paid Verdict & HCS Ledger (30s · ~68 words)
+### 0:55 – 1:25 · Live x402 Paid Verdict & HCS Ledger (30s · 58 words)
 
 - **Visual Action:**
   - `0:55` Bring **Terminal Window** to focus showing an unauthenticated probe returning HTTP `402 Payment Required` (`0.01 USDC` (`10000` raw) to `0.0.10976821`), followed by running the 5-line x402 buyer script receiving a fresh `200 OK` signed snapshot.
@@ -55,10 +55,10 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 1:25 – 2:00 · Test-a-Trade Simulator & HashScan `AssayGuard.sol` Proof (35s · ~80 words)
+### 1:25 – 2:00 · Test-a-Trade Simulator & HashScan `AssayGuard.sol` Proof (35s · 78 words)
 
 - **Visual Action:**
-  - `1:25` Return to **Tab 1**, scroll to **Test-a-trade guard simulator**. Click preset chip `$10 cap` -> `ALLOW` shield appears with Guard Floor Comparison bars (`Spot Expected`, `Spot Quote Floor`, `Oracle Floor`, `Effective Min Out`).
+  - `1:25` Return to **Tab 1**, scroll to **Test-a-trade guard simulator**. Click preset chip `$10 cap` -> `ALLOW` shield appears with Guard floor comparison bars (`Spot expected`, `minOutQuote`, `Oracle -1.3%`, `Effective max`).
   - `1:36` Click preset chip `$25 over-cap` -> `REVERT` (`SizeLimit`) shield appears immediately.
   - `1:44` Switch to **Tab 4 (HashScan Verified `AssayGuard.sol` + Allowed Mainnet Swap tx)**, pause 3s on `TradeExecuted`.
   - `1:52` Switch to **Tab 5 (HashScan Hedera testnet `GapTooWide` Revert tx)**, pause 3s on the revert status (`GapTooWide`).
@@ -67,7 +67,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 2:00 – 2:30 · Hedera Agent Kit v4 Policy Plugin & Public Clearinghouse Books (30s · ~60 words)
+### 2:00 – 2:30 · Hedera Agent Kit v4 Policy Plugin & Public Clearinghouse Books (30s · 53 words)
 
 - **Visual Action:**
   - `2:00` Focus **Tab 1** **Integrate Assay (x402 & Agent Kit v4)** plate, click the `Agent Kit v4 Policy` tab (`AssayPriceIntegrityPolicy` + `AssayAuditHook` + `assayPlugin`), or briefly flash the clean terminal run of `AssayPriceIntegrityPolicy` blocking `saucerswap_swap_tool` on `warn`/`halt` alongside `AssayCheckTool` (`assay_check_tool`) and `AssayAuditHook` timing logs.
@@ -77,7 +77,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 2:30 – 2:50 · Architecture, Key Isolation & Property Verification (20s · ~48 words)
+### 2:30 – 2:50 · Architecture, Key Isolation & Property Verification (20s · 45 words)
 
 - **Visual Action:**
   - `2:30` Show the crisp Mermaid architecture & Key Separation table in **GitHub `README.md`** (or `VERIFICATION.md` summary table) highlighting `Owner` off-server vs `Trader` vs `Referee`, plus `42` Foundry tests + `10 / 10` mutants caught.
@@ -86,7 +86,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 2:50 – 3:00 · Closing URL & ENSv2 Name (10s · ~22 words)
+### 2:50 – 3:00 · Closing URL & ENSv2 Name (10s · 22 words)
 
 - **Visual Action:**
   - `2:50` Return to **Tab 1 (`https://assay.assayhbar.com`)** hero header, optionally toggle **Dark mode** smoothly with View Transitions (`#theme-toggle`) on the final beat so the brand hallmark + ENSv2 name fill the frame cleanly.
