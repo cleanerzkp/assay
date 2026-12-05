@@ -94,7 +94,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
     <div class="wrap header-inner">
       <a class="brand-mark" href="/">
         <svg class="brand-hallmark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="25" height="25" rx="2" stroke="currentColor" stroke-width="1.5" />
+          <rect x="1.5" y="1.5" width="25" height="25" rx="6" stroke="currentColor" stroke-width="1.5" />
           <line x1="14" y1="6" x2="14" y2="22" stroke="currentColor" stroke-width="1.5" />
           <line x1="6.5" y1="10.5" x2="21.5" y2="10.5" stroke="currentColor" stroke-width="1.5" />
           <polygon points="14,7.5 16.2,10.5 14,13.5 11.8,10.5" fill="currentColor" />
@@ -204,7 +204,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             </span>
           </div>
           <div class="ruler-head-right">
-            <span id="ruler-primary-gap" class="ruler-primary-gap mono">-- bps</span>
+            <span id="ruler-primary-gap" class="ruler-primary-gap mono" aria-label="Awaiting divergence reading"><span id="ruler-primary-gap-num" class="ruler-gap-num">--</span><span class="ruler-gap-unit">bps</span></span>
             <button id="refresh-telemetry-btn" class="btn btn-secondary btn-icon-only" type="button" aria-label="Refresh telemetry" title="Refresh live telemetry">
               <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
@@ -222,12 +222,14 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           </div>
 
           <div class="ruler-track">
-            <div class="ruler-zone-ok"></div>
-            <div class="ruler-zone-warn"></div>
-            <div class="ruler-zone-cutoff"></div>
-            <div class="ruler-zone-halt"></div>
-            <div id="ruler-active-fill" class="ruler-active-fill" data-status="ok" aria-hidden="true"></div>
-            <div class="ruler-vernier-ticks" aria-hidden="true"></div>
+            <div class="ruler-track-inner">
+              <div class="ruler-zone-ok"></div>
+              <div class="ruler-zone-warn"></div>
+              <div class="ruler-zone-cutoff"></div>
+              <div class="ruler-zone-halt"></div>
+              <div id="ruler-active-fill" class="ruler-active-fill" data-status="ok" aria-hidden="true"></div>
+              <div class="ruler-vernier-ticks" aria-hidden="true"></div>
+            </div>
 
             <div class="ruler-threshold" data-kind="warn" aria-hidden="true"></div>
             <div class="ruler-threshold" data-kind="cutoff" aria-hidden="true"></div>
@@ -247,7 +249,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           <div class="ruler-ticks mono">
             <span class="ruler-tick edge-left"><strong>0</strong>Agree</span>
             <span class="ruler-tick" style="left: 33.333%;"><strong><span class="tick-full">100 bps</span><span class="tick-short" aria-hidden="true">100</span></strong>Warn</span>
-            <span class="ruler-tick" style="left: 50%;"><strong><span class="tick-full">150 bps</span><span class="tick-short" aria-hidden="true">150</span></strong><span class="tick-full">Guard cutoff</span><span class="tick-short" aria-hidden="true">Cutoff</span></span>
+            <span class="ruler-tick tick-cutoff" style="left: 50%;"><strong><span class="tick-full">150 bps</span><span class="tick-short" aria-hidden="true">150</span></strong><span class="tick-full">Guard cutoff</span><span class="tick-short" aria-hidden="true">Cutoff</span></span>
             <span class="ruler-tick" style="left: 83.333%;"><strong><span class="tick-full">250 bps</span><span class="tick-short" aria-hidden="true">250</span></strong>Halt</span>
             <span class="ruler-tick edge-right"><strong>300+</strong></span>
           </div>
@@ -493,20 +495,22 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
               <div>
                 <label class="cell-label" for="sim-amount">Trade input size</label>
                 <div class="sim-amount-group">
-                  <input
-                    id="sim-amount"
-                    class="text-input"
-                    type="number"
-                    inputmode="decimal"
-                    min="0.01"
-                    step="any"
-                    value="100"
-                    autocomplete="off"
-                    spellcheck="false"
-                    data-lpignore="true"
-                    required
-                  />
-                  <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
+                  <div class="sim-input-shell">
+                    <input
+                      id="sim-amount"
+                      class="text-input"
+                      type="number"
+                      inputmode="decimal"
+                      min="0.01"
+                      step="any"
+                      value="100"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-lpignore="true"
+                      required
+                    />
+                    <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
+                  </div>
                   <button id="sim-submit" class="btn btn-primary" type="submit">
                     <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M8 1.75 13 3.75v4c0 3.1-2.1 5.45-5 6.5-2.9-1.05-5-3.4-5-6.5v-4L8 1.75Z" />

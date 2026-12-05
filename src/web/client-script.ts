@@ -167,6 +167,12 @@ export function buildClientScript(): string {
     return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
   }
 
+  function fmtShortTime(sec) {
+    if (!sec) return 'N/A';
+    var d = new Date(Number(sec) * 1000);
+    return d.toISOString().slice(11, 19) + ' UTC';
+  }
+
   function fmtAge(sec) {
     if (!sec) return '';
     var delta = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec));
@@ -757,8 +763,16 @@ export function buildClientScript(): string {
     var gateGuard = $('gate-guard');
 
     if (seal) seal.dataset.status = statusKey;
+    if (document.body) document.body.dataset.verdict = statusKey;
     if (word) word.textContent = wordText;
-    if (reason) reason.textContent = reasonCode;
+    if (reason) {
+      reason.textContent = reasonCode;
+      if (reasonCode === wordText) {
+        reason.setAttribute('hidden', '');
+      } else {
+        reason.removeAttribute('hidden');
+      }
+    }
     if (summary) summary.textContent = summaryText;
     if (previewTag) {
       if (opts.isPreview) {
@@ -818,7 +832,13 @@ export function buildClientScript(): string {
     }
 
     var primaryGapEl = $('ruler-primary-gap');
-    renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
+    var primaryGapNumEl = $('ruler-primary-gap-num');
+    if (primaryGapNumEl) {
+      renderRollingNumber(primaryGapNumEl, String(gapPrimary));
+      if (primaryGapEl) primaryGapEl.setAttribute('aria-label', gapPrimary + ' bps');
+    } else {
+      renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
+    }
 
     var pctPrimary = Math.max(0, Math.min(100, (gapPrimary / 300) * 100));
 
@@ -961,7 +981,10 @@ export function buildClientScript(): string {
     if (elBlock) elBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
     if (bannerBlock) bannerBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
     if (elWindow) elWindow.textContent = snap.pool ? (snap.pool.windowSec + 's TWAP') : '1800s TWAP';
-    if (elTs) elTs.textContent = fmtTime(snap.ts);
+    if (elTs) {
+      elTs.textContent = fmtShortTime(snap.ts);
+      elTs.setAttribute('title', fmtTime(snap.ts));
+    }
 
     renderProofPanel(snap);
   }
@@ -1771,6 +1794,7 @@ export function buildClientScript(): string {
       await runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100);
     } else if (snapResult.reason && snapResult.reason.name !== 'AbortError') {
       state.lastGaugeKey = '';
+      if (document.body) document.body.dataset.verdict = 'warn';
       var seal = $('verdict-seal');
       var word = $('verdict-word');
       var summary = $('verdict-summary');

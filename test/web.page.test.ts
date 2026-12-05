@@ -440,4 +440,54 @@ describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
     expect(ASSAY_STYLES).toContain('env(safe-area-inset-bottom)');
     expect(ASSAY_STYLES).toContain('overflow-x: clip;');
   });
+
+  it('enforces Swiss-precision Apple/Linear visual craft: zero thick left stripes, monochrome primary actions, translucent sticky header, concentric radii, and unified inputs', () => {
+    const html = renderLivePage(BASE_OPTS);
+    const script = buildClientScript();
+
+    // Zero AI-slop thick border-left accent stripes anywhere in CSS
+    expect(ASSAY_STYLES).not.toMatch(/border-left-width:\s*[2-9]px/i);
+
+    // Concentric Apple/Linear radii scale + layered tonal elevation
+    expect(ASSAY_STYLES).toContain('--radius-plate:    16px;');
+    expect(ASSAY_STYLES).toContain('--radius-inner:    11px;');
+    expect(ASSAY_STYLES).toContain('--radius-control:  10px;');
+    expect(ASSAY_STYLES).toContain('--radius-chip:     8px;');
+    expect(ASSAY_STYLES).toContain('--radius-pill:     999px;');
+    expect(ASSAY_STYLES).toContain('border-radius: calc(var(--radius-control) - 3px);');
+    expect(ASSAY_STYLES).toContain('--shadow-plate:');
+    expect(ASSAY_STYLES).toContain('--shadow-hero:');
+
+    // Monochrome primary buttons + atmospheric verdict glow
+    expect(ASSAY_STYLES).toContain('--action-bg:     var(--stone-950);');
+    expect(ASSAY_STYLES).toContain('--action-bg:     var(--stone-50);');
+    expect(ASSAY_STYLES).toContain('background-color: var(--action-bg);');
+    expect(ASSAY_STYLES).toContain('body[data-verdict="warn"]');
+    expect(script).toContain('document.body.dataset.verdict = statusKey');
+
+    // Translucent sticky frosted header + reduced-transparency fallback + unified ENS capsule
+    expect(ASSAY_STYLES).toContain('backdrop-filter: blur(16px) saturate(160%);');
+    expect(ASSAY_STYLES).toContain('@media (prefers-reduced-transparency: reduce)');
+    expect(ASSAY_STYLES).toContain('.ens-resolver-bar:focus-within');
+
+    // Split ruler gap readout (kills wide monospace space before bps) + single-line Signed time
+    expect(html).toContain('id="ruler-primary-gap-num"');
+    expect(html).toContain('class="ruler-gap-unit"');
+    expect(html).toContain('class="ruler-track-inner"');
+    expect(script).toContain('function fmtShortTime');
+    expect(script).toContain("elTs.setAttribute('title', fmtTime(snap.ts))");
+
+    // Unified simulator amount + inline unit shell + hardware dark code well
+    expect(html).toContain('class="sim-input-shell"');
+    expect(ASSAY_STYLES).toContain('.sim-input-shell');
+    expect(ASSAY_STYLES).toContain('--code-bg:       var(--stone-950);');
+    expect(ASSAY_STYLES).toContain('--code-bg:       var(--stone-975);');
+
+    // Final visual polish guards: baseline-aligned bps, no duplicate OK echo, nowrap age/num, exact intrinsic sizes
+    expect(ASSAY_STYLES).toContain('padding-bottom: 0.16em;');
+    expect(ASSAY_STYLES).toContain('.data-table td.age-cell,\n.data-table td.num {\n  white-space: nowrap;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 260px;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 580px;');
+    expect(script).toContain("if (reasonCode === wordText) {\n        reason.setAttribute('hidden', '');");
+  });
 });
