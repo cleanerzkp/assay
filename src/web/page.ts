@@ -523,6 +523,54 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             <div id="ens-content" aria-live="polite">
               <p class="plate-note">Resolving ENSv2 records...</p>
             </div>
+
+            <div id="permissions-matrix" class="perm-section">
+              <div class="sub-heading-row"><h3 class="sub-heading">Agent permissions and scope</h3></div>
+              <div class="perm-list">
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">Owner wallet</span>
+                    <span class="perm-badge">Off-server</span>
+                  </div>
+                  <p class="perm-scope">AssayGuard admin (setLimits, unpause, withdraw), Sepolia ENSv2 root and grantSetterRoles. Never touches server.</p>
+                </div>
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">Referee agent</span>
+                    <span class="perm-badge mono">referee.*</span>
+                  </div>
+                  <p class="perm-scope">EIP-712 signing, x402 /v1/integrity/HBAR, ENSv2 EAC agent-status only. Zero funds.</p>
+                </div>
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">Trader agent</span>
+                    <span class="perm-badge mono">trader.*</span>
+                  </div>
+                  <p class="perm-scope">AssayGuard.execute() capped at $10/trade, $30/24h, &lt;= 150 bps gap; HCS submitKey; ENSv2 EAC agent-status only.</p>
+                </div>
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">AI decider</span>
+                    <span class="perm-badge">Zero tools</span>
+                  </div>
+                  <p class="perm-scope">Structured JSON proposal only (hold, rebalance, reduce); clamped in code before dry-run.</p>
+                </div>
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">MCP and WebMCP</span>
+                    <span class="perm-badge">Read-only</span>
+                  </div>
+                  <p class="perm-scope">POST /mcp and document.modelContext expose get_integrity, check_trade, verify_snapshot with readOnlyHint: true. Zero custody.</p>
+                </div>
+                <div class="perm-row">
+                  <div class="perm-head">
+                    <span class="perm-actor">External x402 buyers</span>
+                    <span class="perm-badge">Pay-per-call</span>
+                  </div>
+                  <p class="perm-scope">Pay $0.01 USDC ($0.02 surge) over Hedera x402 for a fresh EIP-712 verdict. Zero custody or admin access.</p>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       </div>

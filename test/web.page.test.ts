@@ -162,6 +162,20 @@ describe('renderLivePage', () => {
     expect(html).toContain('AssayPriceIntegrityPolicy');
     expect(html).toContain('createHederaX402Fetch');
     expect(html).toContain('https://assay.example.com/v1/integrity/HBAR');
+
+    // Agent permissions and trust boundaries matrix + fleet EAC scope & live actions
+    expect(html).toContain('id="permissions-matrix"');
+    expect(html).toContain('Agent permissions and scope');
+    expect(html).toContain('External x402 buyers');
+    expect(html).toContain('fleet-referee-last');
+    expect(html).toContain('fleet-trader-last');
+    expect(html).toContain('updateFleetLiveActions');
+    expect(html).toContain('Price referee - EIP-712 signer and x402 seller');
+    expect(html).toContain('Treasury operator - Guarded SaucerSwap trader');
+    expect(html).toContain('EAC scope:');
+    expect(html).toContain('agent-status only');
+    expect(html).toContain('readOnlyHint: true');
+    expect(html).toContain('Zero tools');
   });
 
   it('includes NumberFlow rolling digits and fixes all 4 live browser audit issues', () => {

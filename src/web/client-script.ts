@@ -526,17 +526,27 @@ export function buildClientScript(): string {
       '<div class="fleet-grid">' +
         '<div class="fleet-node">' +
           '<div class="fleet-node-name mono" title="' + esc(ref.name) + '">' + esc(ref.name) + '</div>' +
+          '<div class="fleet-node-role">Price referee - EIP-712 signer and x402 seller</div>' +
           '<div class="fleet-node-meta">Signer: ' +
             (ref.ethAddress ? renderMonoCopyRow(shortHex(ref.ethAddress, 10, 6), ref.ethAddress, 'Copy referee subname signer', '') : '<span class="mono">Unregistered</span>') +
           '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(ref.status || 'Not set') + '</span></div>' +
+          '<div class="fleet-node-meta">EAC scope: <span class="mono">agent-status only</span></div>' +
+          '<div class="fleet-node-meta">ERC-8004: <a href="/.well-known/erc8004-registration.json" target="_blank" rel="noopener noreferrer"><span class="mono">' +
+            esc(ens.agentRegistration ? shortHex(ens.agentRegistration, 12, 8) : 'Metadata JSON') +
+          '</span></a></div>' +
+          '<div class="fleet-node-meta">Last action: <span id="fleet-referee-last" class="mono">Awaiting telemetry</span></div>' +
         '</div>' +
         '<div class="fleet-node">' +
           '<div class="fleet-node-name mono" title="' + esc(trd.name) + '">' + esc(trd.name) + '</div>' +
+          '<div class="fleet-node-role">Treasury operator - Guarded SaucerSwap trader</div>' +
           '<div class="fleet-node-meta">Hedera EVM: ' +
             (trd.hederaAddress ? renderMonoCopyRow(shortHex(trd.hederaAddress, 10, 6), trd.hederaAddress, 'Copy trader subname EVM address', '') : '<span class="mono">Unregistered</span>') +
           '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(trd.status || 'Not set') + '</span></div>' +
+          '<div class="fleet-node-meta">EAC scope: <span class="mono">agent-status only</span></div>' +
+          '<div class="fleet-node-meta">Guard cap: <span class="mono">$10/trade, $30/24h, &lt;= 150 bps</span></div>' +
+          '<div class="fleet-node-meta">Last action: <span id="fleet-trader-last" class="mono">Awaiting telemetry</span></div>' +
         '</div>' +
       '</div>';
 
@@ -546,7 +556,43 @@ export function buildClientScript(): string {
     }
 
     container.innerHTML = fallbackBanner + dlHtml + fleetHtml + errHtml;
+    updateFleetLiveActions();
     pulseReveal(container);
+  }
+
+  function updateFleetLiveActions() {
+    var refLast = $('fleet-referee-last');
+    var trdLast = $('fleet-trader-last');
+    var events = state.ledger && Array.isArray(state.ledger.recentEvents) ? state.ledger.recentEvents : [];
+    var decisions = state.ledger && Array.isArray(state.ledger.shadowDecisions) ? state.ledger.shadowDecisions : [];
+
+    if (refLast) {
+      var revEv = events.find(function (ev) { return ev && ev.type === 'rev'; });
+      if (revEv) {
+        var amt = revEv.payload && revEv.payload.amountUsd != null ? fmtUsd(revEv.payload.amountUsd) : '$0.01';
+        refLast.textContent = 'Sold verdict (' + amt + ', ' + fmtAge(revEv.ts) + ')';
+      } else if (state.snapshot) {
+        refLast.textContent = 'Signed ' + String(state.snapshot.id) + ' (' + String(state.snapshot.status || 'ok').toUpperCase() + ', ' + fmtAge(state.snapshot.ts) + ')';
+      } else {
+        refLast.textContent = 'Awaiting snapshot';
+      }
+    }
+
+    if (trdLast) {
+      var latestDec = decisions[0];
+      if (latestDec) {
+        var act = String(latestDec.finalAction || latestDec.proposedAction || 'hold').toUpperCase();
+        var why = (latestDec.clampReasons && latestDec.clampReasons[0]) || latestDec.snapshotReason || 'OK';
+        trdLast.textContent = act + ' (' + String(why) + ', ' + fmtAge(latestDec.ts) + ')';
+      } else {
+        var trdEv = events.find(function (ev) { return ev && (ev.type === 'decision' || ev.type === 'beat'); });
+        if (trdEv) {
+          trdLast.textContent = String(trdEv.type).toUpperCase() + ' (' + fmtAge(trdEv.ts) + ')';
+        } else {
+          trdLast.textContent = 'Idle (shadow loop)';
+        }
+      }
+    }
   }
 
   /* Update Gauge, Verdict, x402 Price Pill, and 3-Gate Strip */
@@ -1211,6 +1257,7 @@ export function buildClientScript(): string {
     }
 
     renderShadowDecisions();
+    updateFleetLiveActions();
   }
 
   function renderShadowDecisions() {
@@ -1389,6 +1436,7 @@ export function buildClientScript(): string {
       state.snapshot = snapResult.value;
       lastTelemetryAtMs = Date.now();
       renderHeroSnapshot(snapResult.value);
+      updateFleetLiveActions();
       selectIntegrateTab(state.integrateTab);
 
       if (bootstrap.initialSnapshotId) {
@@ -1441,6 +1489,7 @@ export function buildClientScript(): string {
         state.snapshot = results[0].value;
         lastTelemetryAtMs = Date.now();
         renderHeroSnapshot(results[0].value);
+        updateFleetLiveActions();
       }
       if (results[1].status === 'fulfilled') {
         renderLedger(results[1].value);
