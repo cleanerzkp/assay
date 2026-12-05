@@ -34,7 +34,8 @@
 - **Live Mainnet HCS Revenue Ledger Topic:** `0.0.10976874` (`https://hashscan.io/mainnet/topic/0.0.10976874`, immutable `admin_key: null`, `submit_key` = Trader `0.0.10976821`, wired to `/v1/ledger`)
 - **Offline Overnight Dependencies Ready:** `@hashgraph/hedera-agent-kit` (`^4.2.0`) installed in `devDependencies` so an unattended overnight `/swarm` can build & test the Agent Kit v4 Policy Plugin + `assay_check` `BaseTool` completely offline inside the sandbox!
 - **Public GitHub Repo:** `https://github.com/cleanerzkp/assay`
-- **Hedera Docs MCP:** Wired in `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `AGENTS.md` (`https://docs.hedera.com/mcp`)
+- **Hedera Docs MCP & Skills (All Local Agents):** `hedera-docs` MCP (`https://docs.hedera.com/mcp`) wired across Antigravity, Claude Code (`.mcp.json`), Cursor (`.cursor/mcp.json`), and Codex (`.codex/config.toml`); all 24 `hedera-dev/hedera-skills` + official `hedera` docs skill (`docs.hedera.com/skill.md`) installed globally (`~/.agents/skills/`) and repo-locally (`.agents/skills/`).
+- **ENS CLI, Skills & MCP (All Local Agents):** `@ensdomains/cli` (`ens` v0.1.0) installed globally with 12 synced `ens-*` skills (`ens-get`, `ens-set`, `ens-whois`, `ens-resolver`, `ens-subname`, `ens-subregistry`, `ens-migrate`, etc.) and 22-tool `ens` MCP server wired across Antigravity, Claude Code, Claude Desktop, Codex, Cursor, and Gemini CLI. Use `context7` MCP (or `docs.ens.domains/llms.txt`) to verify ENSv2 and ENSIP-25/26/28/31 details live.
 - **Testnet & Sepolia Public Addresses** (private keys stored locally ONLY in gitignored `.env.testnet`, `chmod 600`):
   - `TESTNET_OWNER_ADDRESS`: `0xAcE1853F7CDD7f158bA968E9679F46E46bde248C` (**100 HBAR funded on Hedera testnet**)
   - `TESTNET_TRADER_ADDRESS`: `0x8c3b2535637DaA604DF21842C4dAa39fB46eF218`
@@ -62,7 +63,7 @@
    - Run the dual-model adversarial audit on `AssayGuard.sol`, x402 replay protection, EIP-712 signer, and HCS outbox. Fix every Critical/High finding **before** deploying mainnet `AssayGuard` and depositing the `$30–$40` float.
    - Verify mainnet `AssayGuard` source on HashScan within 1 hour of deploy.
 6. **Saturday Identity & Polish:**
-   - Run `tsx scripts/ens-setup-commands.ts` -> execute Owner unsigned calldata for Sepolia ENSv2 (`assay.<parent>.eth`, `referee.`, `trader.`, EAC `grantSetterRoles` for `agent-status`).
+   - Use the locally installed `ens` MCP/CLI (`ens-subname`, `ens-resolver`, `ens-set`, `ens-whois`) together with `tsx scripts/ens-setup-commands.ts` -> execute Owner unsigned calldata for Sepolia ENSv2 (`assay.<parent>.eth`, `referee.`, `trader.`, ENSIP-25/26/31 records, and EAC `grantSetterRoles` for `agent-status`). Verify ENSIP-25/26/28/31 via `context7` MCP (`docs.ens.domains/building-with-ai/`).
    - Register ERC-8004 NFT on Hedera Testnet (`0x8004A818BFB912233c491871b3d84c89A494BD9e`) pointing to `https://assay.<domain>/.well-known/erc8004-registration.json`.
    - Register HCS-14 via HOL Registry Broker.
    - Confirm exact Sunday submission cutoff on ETHGlobal Hacker Dashboard (**check whether 15:00 Warsaw [09:00 AM EST] or 18:00 Warsaw!**).

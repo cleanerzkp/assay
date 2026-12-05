@@ -467,7 +467,7 @@ Before Thursday 18:00: reading only, no project code
 [ ] Sign up for Launa and save the mainnet facilitator URL
 [ ] Register a WebMCP origin-trial token for your domain
 [ ] Third-pick tests, 1 hour each and no project code: a Bloxchain account on Base Sepolia through bloxchain.app, and Tachi's sample contract on Signet
-[ ] Load Hedera's agent skills and SaucerSwap's docs MCP and rules file into your coding agent
+[x] Load Hedera's agent skills (`hedera-dev/hedera-skills` + `docs.hedera.com/skill.md`), Hedera Docs MCP (`docs.hedera.com/mcp`), ENS CLI (`@ensdomains/cli`) + 12 `ens-*` skills + 22-tool `ens` MCP, and Context7 MCP into local coding agents
 [ ] Draft the Discord post; the client snippet comes after kickoff
 Thursday 18:00 to 02:00: revenue on
 [ ] 18:00 first commit: README skeleton, AGENTS.md, docs/ai-log.md, this plan in docs/planning/
@@ -583,8 +583,14 @@ Submit by Sunday Dec 6 16:00 Warsaw (cutoff 18:00): a Hedera agent that sells a 
 - Testnet Chainlink HBAR/USD 0x59bC155EB6c6C415fE43255aF66EcF0523c92B4a; USDC/USD 0xb632a7e7e02d76c0Ce99d9C62c7a2d1B5F92B6B5
 - Token system contract 0x167; chain ID 295 (testnet 296)
 - ERC-8004 Identity Registry on Hedera testnet 0x8004A818BFB912233c491871b3d84c89A494BD9e (no Hedera mainnet deployment)
-- ENS name: ENSv2 on Sepolia, through ENS's agent CLI
+- ENS name: ENSv2 on Sepolia, through ENS's agent CLI (`ens` MCP / `@ensdomains/cli`)
 - Never use the old Hashport WETH[hts] token
+
+## Local Agent Tooling (MCP, CLIs & Skills — Use Before Guessing)
+- Hedera Docs MCP (`https://docs.hedera.com/mcp`, wired across Antigravity, Claude Code, Cursor, Codex): use `search_hedera` and `query_docs_filesystem_hedera` instead of answering from memory.
+- Hedera Skills (installed globally in `~/.agents/skills/` and repo-locally in `.agents/skills/`): `hedera` (`docs.hedera.com/skill.md`) plus all 24 `hedera-dev/hedera-skills` (`x402-payments`, `hts-system-contract`, `hss-system-contract`, `chainlink-data-feeds`, `supra-push-oracle`, `agent-kit-plugin`, `hedera-policy-creation`, `hedera-hook-creation`, `hedera-agent-kit-v4-migration`, etc.).
+- ENS MCP & CLI (`@ensdomains/cli` `ens` v0.1.0 + 12 `ens-*` skills + 22-tool `ens` MCP across all local agents): use for ENSv2 reads (`whois`, `get_address`, `get_text`) and unsigned `{to, data, value}` Owner calldata (`subname_create`, `resolver_deploy`, `subregistry_deploy`, `set_text`, `set_batch`, `migrate`).
+- ENS Docs via Context7 MCP (and `docs.ens.domains/llms.txt`): check ENSv2 overview and ENSIP-25 (ERC-8004 verification), ENSIP-26 (agent text records), ENSIP-28 (name-owned accounts), and ENSIP-31 (payment preferences) before writing ENS code.
 
 ## Hard rules
 - No code before Thu Dec 3 18:00 Warsaw; commit small and often.
@@ -688,10 +694,12 @@ Opened and checked on Dec 1–2, 2026; Day 0 reads confirm what documentation ca
 • [Chainlink feeds on Hedera](https://app.unpkg.com/@chainlink/mcp-server@0.0.1-alpha.17/files/data/feeds/hedera.json): mainnet and testnet proxy addresses, from Chainlink's MCP server data
 • [Supra push oracle](https://docs.supra.com/oracles/data-feeds/push-oracle): the optional third source; Hedera pairs quote in USDT
 • [Mirror node contract calls](https://docs.hedera.com/api-reference/contracts/invoke-a-smart-contract): calls at historical blocks
-• [Hedera Agent Kit v4](https://hedera.com/blog/hedera-agent-kit-v4) and the [v4 migration skill](https://raw.githubusercontent.com/hedera-dev/hedera-skills/master/plugins/agent-kit-plugin/skills/agent-kit-v4-migration/SKILL.md): plugins, policies, package versions
+• [Hedera Docs MCP setup](https://docs.hedera.com/learn/getting-started/mcp-setup) and [hedera-dev/hedera-skills](https://github.com/hedera-dev/hedera-skills): `docs.hedera.com/mcp`, `docs.hedera.com/skill.md`, and 24 Hedera agent skills
+• [Hedera Agent Kit v4](https://hedera.com/blog/hedera-agent-kit-v4) and [hedera-agent-kit-js](https://github.com/hashgraph/hedera-agent-kit-js) ([v4 migration skill](https://raw.githubusercontent.com/hedera-dev/hedera-skills/master/plugins/agent-kit-plugin/skills/agent-kit-v4-migration/SKILL.md)): plugins, policies, package versions
 • [HIP-1341 on Hedera](https://hedera.com/blog/hip-1341-bringing-ethereums-pectra-upgrade-to-hedera.md): Pectra live, EIP-7702 not enabled
 • [ERC-8004 contracts](https://github.com/erc-8004/erc-8004-contracts): registry addresses, including Hedera testnet
-• [ENS CLI](https://github.com/ensdomains/ens-cli): unsigned calldata, ENSv2 cutover behaviour
+• [ENS CLI](https://github.com/ensdomains/ens-cli) and [ENS Building with AI](https://docs.ens.domains/building-with-ai/): unsigned calldata, `ens` MCP + 12 `ens-*` skills, Context7 MCP, `llms.txt`
+• [ENSv2 overview](https://docs.ens.domains/ensv2/overview/) & agent ENSIPs: [ENSIP-25](https://docs.ens.domains/ensip/25/) (agent registry verification), [ENSIP-26](https://docs.ens.domains/ensip/26/) (agent text records), [ENSIP-28](https://docs.ens.domains/ensip/28/) (name-owned accounts), [ENSIP-31](https://docs.ens.domains/ensip/31/) (payment preferences)
 • [Chainlink for Agents](https://docs.chain.link/solutions/chainlink-for-agents): prior art
 • [Compound price feed](https://docs.compound.finance/v2/prices/): reported prices bounded by a Uniswap TWAP anchor
 • [Anatomy of a fill](https://ethresear.ch/t/anatomy-of-a-fill-propamms-on-ethereum/26271): how prop AMMs price and update on Ethereum
