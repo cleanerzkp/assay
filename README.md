@@ -16,7 +16,7 @@ Built solo by `@Kacper` (`cleanerzkp`) for **ETHGlobal Agentic Markets** (Dec 3�
 | **Trader Account (`payTo` & Guard `operator`)** | Hedera mainnet (`eip155:295`) | [`0.0.10976821`](https://hashscan.io/mainnet/account/0.0.10976821) — EVM address from ECDSA public key `0xf27835b4e50c1e9bfddbb61e56e751eab81180a6` (HIP-904 `max_automatic_token_associations: -1`) | **LIVE** |
 | **HCS Public Ledger Topic** | Hedera mainnet (`295`) | [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874) (immutable `admin_key: null`, `submit_key` = `0.0.10976821`) | **LIVE** |
 | **Referee EIP-712 Signer** | Off-chain signer (`chainId: 295`) | `0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd` (zero funds; verifiable via `/health` and ENSv2) | **LIVE** |
-| **Mainnet `AssayGuard.sol` Contract** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (deploy via `DeployAssayGuard.s.sol` + verify source on HashScan within 1h via `scripts/verify-guard-hashscan.ts`) | Pending Saturday |
+| **Mainnet `AssayGuard.sol` Contract** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (deploy via `DeployAssayGuard.s.sol` + verify source on Sourcify APIv2 / HashScan within 1h via `scripts/verify-guard-hashscan.ts`) | Pending Saturday |
 | **Mainnet Allowed Swap Transaction** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (`TradeExecuted` on HashScan + HCS `decision`) | Pending Saturday |
 | **Testnet `GapTooWide` Revert Transaction** | Hedera testnet (`296`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (3% `MockOracle` divergence via `TestnetGapRevertDemo.s.sol` on HashScan) | Pending Saturday |
 | **External Counterparty x402 Revenue Tx** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (`$0.01 USDC` settled via Blocky402 + HCS `rev`) | Pending Saturday |
@@ -55,7 +55,7 @@ flowchart LR
   end
 
   subgraph Consumers["External Agents"]
-    KIT["Hedera Agent Kit v4 (AssayPriceIntegrityPolicy + AssayCheckTool)"]
+    KIT["Hedera Agent Kit v4 (AssayPriceIntegrityPolicy + AssayAuditHook + AssayCheckTool)"]
     BUYER["External x402 Buyer (createHederaX402Fetch)"]
   end
 
@@ -167,11 +167,12 @@ External Hedera Agent Kit v4 (`@hashgraph/hedera-agent-kit` `^4.2.0`) developers
 ### Exported Surface (`src/plugin/index.ts`)
 
 - `AssayPriceIntegrityPolicy` (`extends AbstractPolicy`) — fail-closed `shouldBlockPreToolExecution` hook gating `DEFAULT_ASSAY_GUARDED_TOOLS` (`['saucerswap_swap_tool', 'saucerswap_exact_input_tool', 'swap_tokens_tool', 'swap_hbar_for_token_tool', 'swap_token_for_hbar_tool', 'execute_swap_tool']`) plus optional `additionalTools`. Caches only verified fresh `status === "ok"` snapshots (`cacheTtlMs: 30_000`, `maxSnapshotAgeSec: 180`), exposes `clearCache()` and `getLastVerdict()`, and throws `[assay-price-integrity-policy]` on HTTP errors (`402`/`5xx`), timeouts, malformed payloads, invalid EIP-712 signatures, wrong signer, staleness, `warn`, or `halt`.
+- `AssayAuditHook` (`extends AbstractHook`, [`src/plugin/hook.ts`](./src/plugin/hook.ts)) — non-blocking lifecycle observability companion to `AssayPriceIntegrityPolicy`. Records invocation timing (`WeakMap` keyed by `Context`, never mutating `rawParams` or `normalisedParams`), classifies `ok`/`error` outcomes with secret redaction, attaches linked `policy?.getLastVerdict()` metadata, maintains a bounded ring buffer (`DEFAULT_ASSAY_AUDIT_MAX_ENTRIES = 100`, `getAuditLog()`, `clearAuditLog()`), updates `Context.assayAudit`, and wraps all logic and sync/async `onEvent` callbacks in `try/catch` so hook failures never abort tool execution. Audits `DEFAULT_ASSAY_AUDIT_TOOLS` (`[...DEFAULT_ASSAY_GUARDED_TOOLS, ASSAY_CHECK_TOOL]`) or all tools (`auditAllTools: true`).
 - `AssayCheckTool` (`extends BaseQueryTool`, `toolType === 'query'`) & `assayCheckTool` — exposes `assay_check_tool` (`ASSAY_CHECK_TOOL`, also in `assayPluginToolNames`) with Zod-described parameters (`asset`, `mode: 'preview' | 'paid'`, `expectedSigner?`, `verifySignature`).
 - `createAssayPlugin(options?: AssayCheckToolOptions): Plugin` & default `assayPlugin: Plugin` (`name: 'assay-price-integrity-plugin'`, `version: '1.0.0'`).
-- Constants & Types: `DEFAULT_ASSAY_ENDPOINT_URL` (`'https://assay.assayhbar.com/v1/integrity/HBAR'`), `ASSAY_POLICY_ERROR_PREFIX`, `AssayPriceIntegrityPolicyOptions`, `AssayPolicyVerdict`, `AssayCheckToolOptions`, `AssayCheckParams`, `AssayCheckSuccessRaw`.
+- Constants & Types: `DEFAULT_ASSAY_ENDPOINT_URL` (`'https://assay.assayhbar.com/v1/integrity/HBAR'`), `ASSAY_POLICY_ERROR_PREFIX`, `DEFAULT_ASSAY_AUDIT_MAX_ENTRIES`, `DEFAULT_ASSAY_AUDIT_TOOLS`, `AssayPriceIntegrityPolicyOptions`, `AssayPolicyVerdict`, `AssayAuditHookOptions`, `AssayAuditEvent`, `AssayAuditVerdictSummary`, `AssayContextAuditSummary`, `AssayCheckToolOptions`, `AssayCheckParams`, `AssayCheckSuccessRaw`.
 
-### Wiring `AssayPriceIntegrityPolicy` + `createAssayPlugin` in Agent Kit v4
+### Wiring `AssayPriceIntegrityPolicy` + `AssayAuditHook` + `createAssayPlugin` in Agent Kit v4
 
 ```ts
 import {
@@ -181,6 +182,7 @@ import {
 } from '@hashgraph/hedera-agent-kit';
 import { Client } from '@hiero-ledger/sdk';
 import {
+  AssayAuditHook,
   AssayPriceIntegrityPolicy,
   createAssayPlugin,
 } from './src/plugin/index.js';
@@ -199,13 +201,17 @@ const assayPolicy = new AssayPriceIntegrityPolicy({
   chainId: 295,
 });
 
+const assayAuditHook = new AssayAuditHook({
+  policy: assayPolicy,
+});
+
 const assayPlugin = createAssayPlugin({
   baseUrl: 'https://assay.assayhbar.com',
   fetchFn: x402Fetch,
   expectedSigner: '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd',
 });
 
-const context: Context = { hooks: [assayPolicy] };
+const context: Context = { hooks: [assayPolicy, assayAuditHook] };
 const plugins = [assayPlugin /* , yourSaucerSwapPlugin */];
 const tools = ToolDiscovery.createFromConfiguration({ plugins, context }).getAllTools(context, {
   plugins,
@@ -214,7 +220,8 @@ const tools = ToolDiscovery.createFromConfiguration({ plugins, context }).getAll
 
 const client = Client.forMainnet();
 const agentApi = new HederaAgentAPI(client, context, tools);
-// Any swap tool in DEFAULT_ASSAY_GUARDED_TOOLS now automatically blocks unless Assay returns verified "ok".
+// Any swap tool in DEFAULT_ASSAY_GUARDED_TOOLS blocks unless Assay returns verified "ok",
+// while AssayAuditHook records timing and verdict metadata into context.assayAudit.
 ```
 
 ### 5-Line x402 Buyer Quickstart (`scripts/buy-assay-snapshot.ts`)
@@ -222,9 +229,9 @@ const agentApi = new HederaAgentAPI(client, context, tools);
 ```ts
 const x402Fetch = createHederaX402Fetch({ accountId, privateKey, network: 'mainnet' });
 const res = await x402Fetch('https://assay.assayhbar.com/v1/integrity/HBAR');
+if (!res.ok) throw new Error(`Assay blocked: HTTP ${res.status}`);
 const snapshot = (await res.json()) as SignedSnapshot;
-const check = await verifySnapshotSignature(snapshot, '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd', 295);
-if (!res.ok || !check.valid || snapshot.status !== 'ok') throw new Error(`Assay blocked: ${snapshot.status ?? res.status}`);
+if (!(await verifySnapshotSignature(snapshot, '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd', 295)).valid || snapshot.status !== 'ok') throw new Error(`Assay blocked: ${snapshot.status}`);
 ```
 
 Inspect the buyer CLI offline (zero network calls, zero secrets):
@@ -241,7 +248,7 @@ Inspect the buyer CLI offline (zero network calls, zero secrets):
 
 | Endpoint | Price | Purpose |
 | --- | --- | --- |
-| `GET /` & `GET /r/:id` | Free | Live Instrument UI starting from Sepolia ENSv2 (`GET /r/:id` preloads shareable block replay) |
+| `GET /` & `GET /r/:id` | Free | Live Instrument UI starting from Sepolia ENSv2 (`NumberFlow` rolling digits, live `$0.01 USDC` / `$0.02 USDC surge` fee pill, 3-gate decision strip `Oracle Fresh` / `Bounds Clear` / `Guard <= 150 bps`, Calibration Inspector, 4-step block replay, and standalone `Agent Kit v4 Policy` integrate tab; `GET /r/:id` preloads shareable replay) |
 | `GET /v1/integrity/HBAR` | `$0.01 USDC` (`$0.02` at `warn`/`halt`) | Fresh (`<= 120s`) EIP-712 signed verdict over Hedera x402 (`PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE`) |
 | `GET /v1/preview/HBAR` | Free | 5-minute delayed signed snapshot (`historical: true`) |
 | `GET /v1/snapshot/:id` | Free | Stored signed snapshot lookup |
@@ -261,7 +268,7 @@ Inspect the buyer CLI offline (zero network calls, zero secrets):
 > **Tested with properties checked — NOT formally verified.** Full details, invariants, mutation logs, and explicit assumptions are documented in [`VERIFICATION.md`](./VERIFICATION.md).
 
 - **Foundry On-Chain Guard Suite (`contracts/test/`):** `42` passing Foundry tests across 2 suites (`41` unit/edge/audit/fuzz tests × `1,000` runs in `AssayGuard.t.sol` + `1` stateful invariant suite checking `4` invariants over `256` runs × `32` depth = `8,192` handler calls in `AssayGuard.invariant.t.sol`, zero reverts), plus **10 / 10 (100%)** deliberately injected single-line mutations caught (`M1–M10`).
-- **Off-Chain Property & Integration Suites (`test/`):** **`120 / 120` passing Vitest tests across `13` files** covering `fast-check` property math (gap symmetry, negative-infinity tick flooring, monotonic oracle floors, exact worked example `1,000 WHBAR` -> `>= 52.063154 USDC`), SQLite replay protection & FIFO HCS outbox, x402 facilitator integration, security audit regressions, AI SDK v7 clamped loop, Sepolia ENSv2 resolution, strict-OKLCH Live Instrument UI (`NumberFlow`, Calibration Inspector, 4-step replay, `/r/:id`, `Integrate Assay` snippets), Hedera Agent Kit v4 `AssayPriceIntegrityPolicy` & `AssayCheckTool`, and Saturday deployment/registration script builders.
+- **Off-Chain Property & Integration Suites (`test/`):** **`132 / 132` passing Vitest tests across `14` files** covering `fast-check` property math (gap symmetry, negative-infinity tick flooring, monotonic oracle floors, exact worked example `1,000 WHBAR` -> `>= 52.063154 USDC`), SQLite replay protection & FIFO HCS outbox, x402 facilitator integration, security audit regressions, AI SDK v7 clamped loop, Sepolia ENSv2 resolution, strict-OKLCH Live Instrument UI (`NumberFlow`, live `$0.01`/`$0.02 surge` x402 price badge, 3-gate strip `Oracle Fresh`/`Bounds Clear`/`Guard <= 150 bps`, Calibration Inspector, 4-step replay, `/r/:id`, standalone `Integrate Assay` snippets), Hedera Agent Kit v4 `AssayPriceIntegrityPolicy`, `AssayAuditHook`, & `AssayCheckTool`, and Saturday deployment/registration script builders.
 - **Explicit Trust Assumptions:** Off-chain historical replays trust the configured Hedera Mirror Node; on-chain `AssayGuard` swaps assume Chainlink's 4-of-9 proxy multisig is non-malicious and pool `0.0.3964804` holds `>= 30 minutes` of `observe()` history (failing closed via `StaleOracle`, `BoundHit`, or `TwapUnavailable` otherwise); `owner` key remains strictly off-server. No Halmos, Certora, Kontrol, or TLA+ formal proof has been executed yet (post-hackathon roadmap).
 
 ---
@@ -322,11 +329,15 @@ All Saturday on-chain and registration helpers expose pure testable logic plus `
 # Preview ERC-8004 registration on Hedera testnet (chainId 296)
 ./node_modules/.bin/tsx scripts/register-erc8004.ts --dry-run
 
-# Preview HCS-14 registration payload for HOL Registry Broker
+# Preview HOL Registry Broker HCS-14 AgentRegistrationRequest payload (HCS-11 AI agent profile)
 ./node_modules/.bin/tsx scripts/register-hcs14.ts --dry-run
 
-# Preview Solidity Standard JSON verification payload for HashScan (solc v0.8.30 / prague)
-./node_modules/.bin/tsx scripts/verify-guard-hashscan.ts --address 0x<GUARD_ADDRESS> --dry-run
+# Preview Sourcify APIv2 Standard JSON payload (https://sourcify.dev/server, POST /v2/verify/{chainId}/{address})
+# Supports --creation-tx 0x..., --check-only (GET /v2/contract/...), and --no-poll; handles 202 polling & 409 already_verified
+./node_modules/.bin/tsx scripts/verify-guard-hashscan.ts --address 0x<GUARD_ADDRESS> --creation-tx 0x<TX_HASH> --dry-run
+
+# Equivalent Foundry Sourcify fallback matching contracts/foundry.toml (solc 0.8.30, prague, optimizer_runs = 200):
+# forge verify-contract <ADDRESS> contracts/src/AssayGuard.sol:AssayGuard --chain-id 295 --verifier sourcify --verifier-url "https://sourcify.dev/server" --compiler-version 0.8.30+commit.73712a01
 
 # Preview x402 buyer snippets (inbound Assay check & outbound external input purchase)
 ./node_modules/.bin/tsx scripts/buy-assay-snapshot.ts --dry-run

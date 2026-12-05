@@ -107,6 +107,13 @@ Source your local `.env.testnet` (`chmod 600`, never copied to VPS):
 ```bash
 set -a && source .env.testnet && set +a
 
+# 0. Fund Testnet Trader (0x8c3b...F218) with 10 test HBAR from Testnet Owner (0.0.11729181) if unfunded
+cast send "$TESTNET_TRADER_ADDRESS" \
+  --value 10ether \
+  --rpc-url https://testnet.hashio.io/api \
+  --private-key "$TESTNET_OWNER_PRIVATE_KEY" \
+  --legacy
+
 # 1. Deploy MockOracle + MockPool + MockRouter + AssayGuard demo stack on Hedera testnet (296)
 OWNER_ADDRESS="$TESTNET_OWNER_ADDRESS" \
 OPERATOR_ADDRESS="$TESTNET_TRADER_ADDRESS" \
@@ -143,6 +150,11 @@ TESTNET_GUARD="$TESTNET_GUARD" \
     --rpc-url https://testnet.hashio.io/api \
     --private-key "$TESTNET_TRADER_PRIVATE_KEY" \
     --broadcast --legacy --skip-simulation
+
+# Fallback if Hashio rejects gas estimation on a reverting forge script tx:
+# DEADLINE=$(( $(date +%s) + 60 ))
+# cast send "$TESTNET_GUARD" "execute((bool,uint256,uint256,uint256))" "(true,10000000000,0,$DEADLINE)" \
+#   --gas-limit 500000 --rpc-url https://testnet.hashio.io/api --private-key "$TESTNET_TRADER_PRIVATE_KEY" --legacy
 ```
 
 Save the testnet `GapTooWide` revert tx URL (`https://hashscan.io/testnet/transaction/0x...`).
@@ -150,7 +162,7 @@ Save the testnet `GapTooWide` revert tx URL (`https://hashscan.io/testnet/transa
 ### Step 3 (~5 min) — Mainnet Trader Funding, `AssayGuard` Deploy, <1h HashScan Verify & Allowed Swap
 
 1. **Fund Mainnet Trader (`0.0.10976821` / `0xf27835b4e50c1e9bfddbb61e56e751eab81180a6`):**
-   - Top up Trader to **~50 HBAR** + **1 USDC** (gas, HCS messages, and test x402 spending).
+   - Do **one** starting-capital top-up (~**50–100 HBAR** + **1 USDC**) *before* starting the demo window (document as initial seed capital in `README.md`, then never top it up mid-demo so HashScan books stay clean).
 2. **Deploy Mainnet `AssayGuard.sol` (`DeployAssayGuard.s.sol`) from Owner Foundry Keystore (NEVER on server):**
 
 ```bash
@@ -166,15 +178,16 @@ ASSOCIATE_TOKENS=true \
 export MAINNET_GUARD=0x<DEPLOYED_MAINNET_GUARD>
 ```
 
-3. **CRITICAL — Verify `AssayGuard.sol` Source on HashScan Within 1 Hour of Deploy:**
+3. **CRITICAL — Verify `AssayGuard.sol` Source on Sourcify v2 / HashScan Within 1 Hour of Deploy:**
 
 ```bash
 ./node_modules/.bin/tsx scripts/verify-guard-hashscan.ts \
   --address "$MAINNET_GUARD" \
-  --network mainnet
+  --network mainnet \
+  --creation-tx "$MAINNET_GUARD_DEPLOY_TX"
 ```
 
-Confirm `"perfect"` / verified status on `https://hashscan.io/mainnet/contract/$MAINNET_GUARD`.
+Confirm `"exact_match"` / verified status on `https://hashscan.io/mainnet/contract/$MAINNET_GUARD` (HashScan pulls verified sources automatically from Sourcify v2).
 
 4. **Fund Mainnet `AssayGuard` Float & Enable Guard on VPS:**
    - Send `~$15–$20` WHBAR (`0.0.1456986`) and `~$15–$20` USDC (`0.0.456858`) from Owner wallet to `$MAINNET_GUARD`.
@@ -240,13 +253,14 @@ Sign and submit the generated `@ensdomains/cli` (`ens resolver deploy`, `ens sub
 curl -fsS "https://assay.assayhbar.com/v1/ens/resolve?name=assay.<yourname>.eth" | jq '{resolved, signerAddress, hederaAccountEvm, fleet}'
 ```
 
-3. **Register HCS-14 on HOL Registry Broker:**
+3. **Register HCS-14 on HOL Registry Broker (requires `HOL_API_KEY` from `hol.org`):**
 
 ```bash
-./node_modules/.bin/tsx scripts/register-hcs14.ts \
-  --ens-name "assay.<yourname>.eth" \
-  --erc8004-agent-id "<ERC8004_AGENT_ID>" \
-  --guard-address "$MAINNET_GUARD"
+HOL_API_KEY="<YOUR_HOL_API_KEY>" \
+  ./node_modules/.bin/tsx scripts/register-hcs14.ts \
+    --ens-name "assay.<yourname>.eth" \
+    --erc8004-agent-id "<ERC8004_AGENT_ID>" \
+    --guard-address "$MAINNET_GUARD"
 # Save printed HCS14_UAID=uaid:...
 ```
 
