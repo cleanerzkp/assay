@@ -1,0 +1,57 @@
+import type { Context, Plugin } from '@hashgraph/hedera-agent-kit';
+import {
+  ASSAY_POLICY_ERROR_PREFIX,
+  AssayPriceIntegrityPolicy,
+  DEFAULT_ASSAY_ENDPOINT_URL,
+  DEFAULT_ASSAY_GUARDED_TOOLS,
+  type AssayPolicyVerdict,
+  type AssayPriceIntegrityPolicyOptions,
+} from './policy.js';
+import assayCheckTool, {
+  ASSAY_CHECK_TOOL,
+  AssayCheckTool,
+  type AssayCheckParams,
+  type AssayCheckSuccessRaw,
+  type AssayCheckToolOptions,
+} from './tools/assay-check.js';
+
+/**
+ * Creates an Assay Hedera Agent Kit plugin instance with optional endpoint/fetch overrides.
+ */
+export function createAssayPlugin(options: AssayCheckToolOptions = {}): Plugin {
+  return {
+    name: 'assay-price-integrity-plugin',
+    version: '1.0.0',
+    description:
+      'Assay Price Integrity plugin for Hedera Agent Kit: provides assay_check_tool and pairs with AssayPriceIntegrityPolicy to gate DeFi swaps on EIP-712 signed verdicts.',
+    tools: (context: Context) => [assayCheckTool(context, options)],
+  };
+}
+
+export const assayPlugin: Plugin = createAssayPlugin();
+
+export const assayPluginToolNames = {
+  ASSAY_CHECK_TOOL,
+} as const;
+
+export {
+  ASSAY_CHECK_TOOL,
+  ASSAY_POLICY_ERROR_PREFIX,
+  AssayCheckTool,
+  AssayPriceIntegrityPolicy,
+  DEFAULT_ASSAY_ENDPOINT_URL,
+  DEFAULT_ASSAY_GUARDED_TOOLS,
+  assayCheckTool,
+  type AssayCheckParams,
+  type AssayCheckSuccessRaw,
+  type AssayCheckToolOptions,
+  type AssayPolicyVerdict,
+  type AssayPriceIntegrityPolicyOptions,
+};
+
+export default {
+  assayPlugin,
+  assayPluginToolNames,
+  createAssayPlugin,
+  AssayPriceIntegrityPolicy,
+};
