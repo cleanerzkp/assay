@@ -1,0 +1,752 @@
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import {
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeEventTopics,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildErc8004DryRunOutput,
+  buildErc8004RegisterCalldata,
+  DEFAULT_ERC8004_AGENT_URI,
+  DEFAULT_ERC8004_REGISTRY,
+  DEFAULT_HEDERA_TESTNET_RPC,
+  ERC8004_IDENTITY_REGISTRY_ABI,
+  executeErc8004Registration,
+  extractMintedAgentIdFromLogs,
+  parseRegisterErc8004Args,
+} from '../scripts/register-erc8004.js';
+import {
+  buildHcs14RegistrationPayload,
+  DEFAULT_HOL_BROKER_URL,
+  Hcs14RegistrationSchema,
+  parseRegisterHcs14Args,
+  submitHcs14Registration,
+} from '../scripts/register-hcs14.js';
+import {
+  buildHashScanVerificationPayload,
+  collectSoliditySources,
+  DEFAULT_HASHSCAN_VERIFY_URL,
+  DEFAULT_SOLC_VERSION,
+  parseVerifyGuardArgs,
+  submitHashScanVerification,
+} from '../scripts/verify-guard-hashscan.js';
+import {
+  executeExternalBuy,
+  HARD_MAX_BUY_USD,
+  parseBuyExternalCliArgs,
+} from '../scripts/buy-external-x402.js';
+import { createAssayStore } from '../src/db/index.js';
+import { HCS_MAX_MESSAGE_BYTES, type HcsPublisher } from '../src/hcs/index.js';
+import type { IAssayStore } from '../src/types.js';
+
+const execFileAsync = promisify(execFile);
+const TSX_CLI_PATH = resolve('node_modules/tsx/dist/cli.mjs');
+
+async function runScriptDryRun(scriptRelPath: string, args: string[]): Promise<{
+  stdout: string;
+  stderr: string;
+  json: Record<string, unknown>;
+}> {
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    [TSX_CLI_PATH, scriptRelPath, ...args],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        ERC8004_PRIVATE_KEY: '',
+        TESTNET_OWNER_PRIVATE_KEY: '',
+        HOL_API_KEY: '',
+        TRADER_PRIVATE_KEY: '',
+        TEST_BUYER_PRIVATE_KEY: '',
+      },
+    },
+  );
+  const parsed = JSON.parse(stdout) as Record<string, unknown>;
+  return { stdout, stderr, json: parsed };
+}
+
+describe('Saturday Deliverable 2 scripts', () => {
+  const storesToClose: IAssayStore[] = [];
+  const tempDirsToRemove: string[] = [];
+
+  afterEach(() => {
+    while (storesToClose.length > 0) {
+      storesToClose.pop()?.close();
+    }
+    while (tempDirsToRemove.length > 0) {
+      const dir = tempDirsToRemove.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('register-erc8004.ts', () => {
+    it('encodes register(string agentURI) calldata with clean decodeFunctionData roundtrip', () => {
+      const uri = 'https://assay.assayhbar.com/.well-known/erc8004-registration.json';
+      const calldata = buildErc8004RegisterCalldata(uri);
+
+      const decoded = decodeFunctionData({
+        abi: ERC8004_IDENTITY_REGISTRY_ABI,
+        data: calldata,
+      });
+
+      expect(decoded.functionName).toBe('register');
+      expect(decoded.args).toEqual([uri]);
+
+      expect(() => buildErc8004RegisterCalldata('')).toThrow(/non-empty/i);
+      expect(() => buildErc8004RegisterCalldata('javascript:alert(1)')).toThrow(/unsupported/i);
+      expect(() => buildErc8004RegisterCalldata('https://assay.test/a b')).toThrow(/whitespace/i);
+    });
+
+    it('extracts minted agentId from Registered event and ERC-721 Transfer mint fallback', () => {
+      const owner: Address = '0x1111111111111111111111111111111111111111';
+      const otherAddr: Address = '0x2222222222222222222222222222222222222222';
+      const uri = DEFAULT_ERC8004_AGENT_URI;
+
+      const regTopics = encodeEventTopics({
+        abi: ERC8004_IDENTITY_REGISTRY_ABI,
+        eventName: 'Registered',
+        args: { agentId: 42n, owner },
+      });
+      const regData = encodeAbiParameters([{ type: 'string' }], [uri]);
+
+      const transferMintTopics = encodeEventTopics({
+        abi: ERC8004_IDENTITY_REGISTRY_ABI,
+        eventName: 'Transfer',
+        args: { from: zeroAddress, to: owner, tokenId: 99n },
+      });
+      const transferNonMintTopics = encodeEventTopics({
+        abi: ERC8004_IDENTITY_REGISTRY_ABI,
+        eventName: 'Transfer',
+        args: { from: otherAddr, to: owner, tokenId: 7n },
+      });
+
+      // Registered takes priority over Transfer fallback and ignores unrelated registry addresses
+      expect(
+        extractMintedAgentIdFromLogs(
+          [
+            { address: otherAddr, topics: regTopics, data: regData },
+            { address: DEFAULT_ERC8004_REGISTRY, topics: transferMintTopics, data: '0x' },
+            { address: DEFAULT_ERC8004_REGISTRY, topics: regTopics, data: regData },
+          ],
+          DEFAULT_ERC8004_REGISTRY,
+        ),
+      ).toBe('42');
+
+      // Falls back to ERC-721 Transfer mint when Registered is absent
+      expect(
+        extractMintedAgentIdFromLogs([
+          { address: DEFAULT_ERC8004_REGISTRY, topics: transferNonMintTopics, data: '0x' },
+          { address: DEFAULT_ERC8004_REGISTRY, topics: transferMintTopics, data: '0x' },
+        ]),
+      ).toBe('99');
+
+      // Ignores non-mint transfers
+      expect(
+        extractMintedAgentIdFromLogs([
+          { address: DEFAULT_ERC8004_REGISTRY, topics: transferNonMintTopics, data: '0x' },
+        ]),
+      ).toBeNull();
+    });
+
+    it('parses CLI args and builds private-key-free dry-run output with ENSIP-25 hint', () => {
+      const defaults = parseRegisterErc8004Args(['--dry-run'], {});
+      expect(defaults.agentUri).toBe(DEFAULT_ERC8004_AGENT_URI);
+      expect(defaults.registry).toBe(DEFAULT_ERC8004_REGISTRY);
+      expect(defaults.rpcUrl).toBe(DEFAULT_HEDERA_TESTNET_RPC);
+      expect(defaults.dryRun).toBe(true);
+
+      const custom = parseRegisterErc8004Args([
+        '--uri=https://custom.assayhbar.com/reg.json',
+        '--rpc-url',
+        'https://testnet.hashio.io/api',
+      ]);
+      expect(custom.agentUri).toBe('https://custom.assayhbar.com/reg.json');
+      expect(custom.dryRun).toBe(false);
+
+      expect(() => parseRegisterErc8004Args(['--registry', 'not-an-address'])).toThrow(
+        /Invalid ERC-8004 registry/,
+      );
+      expect(() => parseRegisterErc8004Args(['--unknown'])).toThrow(/Unknown argument/);
+
+      const dryRun = buildErc8004DryRunOutput({ agentUri: DEFAULT_ERC8004_AGENT_URI });
+      expect(dryRun.chainId).toBe(296);
+      expect(dryRun.registry).toBe(DEFAULT_ERC8004_REGISTRY);
+      expect(dryRun.castSendTemplate).toContain('--private-key "$ERC8004_PRIVATE_KEY"');
+      expect(dryRun.ensip25.textKeyTemplate).toContain('agent-registration[');
+    });
+
+    it('executes live flow cleanly via injected viem clients and extracts agentId', async () => {
+      const owner: Address = '0x3333333333333333333333333333333333333333';
+      const txHash: Hex = `0x${'ab'.repeat(32)}`;
+      const regTopics = encodeEventTopics({
+        abi: ERC8004_IDENTITY_REGISTRY_ABI,
+        eventName: 'Registered',
+        args: { agentId: 108n, owner },
+      });
+      const regData = encodeAbiParameters([{ type: 'string' }], [DEFAULT_ERC8004_AGENT_URI]);
+
+      const writeContract = vi.fn(async () => txHash);
+      const waitForTransactionReceipt = vi.fn(async () => ({
+        status: 'success' as const,
+        logs: [{ address: DEFAULT_ERC8004_REGISTRY, topics: regTopics, data: regData }],
+      }));
+
+      const res = await executeErc8004Registration({
+        agentUri: DEFAULT_ERC8004_AGENT_URI,
+        walletClient: { account: { address: owner }, writeContract },
+        publicClient: { waitForTransactionReceipt },
+      });
+
+      expect(writeContract).toHaveBeenCalledTimes(1);
+      expect(waitForTransactionReceipt).toHaveBeenCalledWith({ hash: txHash });
+      expect(res.agentId).toBe('108');
+      expect(res.ensip25Key).toBe(
+        'agent-registration[0x00010000020128148004a818bfb912233c491871b3d84c89a494bd9e][108]',
+      );
+      expect(res.hashScanUrl).toContain(`https://hashscan.io/testnet/transaction/${encodeURIComponent(txHash)}`);
+    });
+  });
+
+  describe('register-hcs14.ts', () => {
+    it('builds and Zod-validates Assay HCS-14 registration payload', () => {
+      const payload = buildHcs14RegistrationPayload();
+      expect(() => Hcs14RegistrationSchema.parse(payload)).not.toThrow();
+
+      expect(payload.name).toBe('Assay');
+      expect(payload.alias).toBe('assay-price-referee');
+      expect(payload.network).toBe('hedera:mainnet');
+      expect(payload.accountId).toBe('0.0.10976821');
+      expect(payload.hcsTopicId).toBe('0.0.10976874');
+      expect(payload.refereeSigner).toBe('0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd');
+      expect(payload.endpoint).toBe('https://assay.assayhbar.com/v1/integrity/HBAR');
+      expect(payload.agentCardUrl).toBe('https://assay.assayhbar.com/.well-known/agent-card.json');
+      expect(payload.mcpUrl).toBe('https://assay.assayhbar.com/mcp');
+      expect(payload.erc8004RegistrationUrl).toBe(
+        'https://assay.assayhbar.com/.well-known/erc8004-registration.json',
+      );
+      expect(payload.protocols).toEqual(['x402', 'mcp', 'a2a', 'hcs-14']);
+      expect(payload.capabilities.length).toBeGreaterThan(0);
+
+      expect(() =>
+        buildHcs14RegistrationPayload({ accountId: '0x1234' }),
+      ).toThrow();
+      expect(() =>
+        buildHcs14RegistrationPayload({ refereeSigner: 'invalid-address' }),
+      ).toThrow();
+      expect(() =>
+        buildHcs14RegistrationPayload({ endpoint: 'http://assay.assayhbar.com/v1/integrity/HBAR' }),
+      ).toThrow();
+      expect(() =>
+        buildHcs14RegistrationPayload({ protocols: [] }),
+      ).toThrow();
+    });
+
+    it('parses CLI options and submits to broker with optional x-api-key', async () => {
+      const cliOpts = parseRegisterHcs14Args([
+        '--broker-url',
+        'https://hol.org/registry/api/v1/register',
+        '--network',
+        'testnet',
+        '--ens-name',
+        'assay.eth',
+        '--erc8004-agent-id',
+        '42',
+        '--dry-run',
+      ]);
+      expect(cliOpts.brokerUrl).toBe(DEFAULT_HOL_BROKER_URL);
+      expect(cliOpts.network).toBe('hedera:testnet');
+      expect(cliOpts.dryRun).toBe(true);
+
+      const payload = buildHcs14RegistrationPayload(cliOpts);
+      expect(payload.metadata?.ensName).toBe('assay.eth');
+      expect(payload.metadata?.erc8004AgentId).toBe('42');
+
+      const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        const headers = init?.headers as Record<string, string>;
+        expect(headers['x-api-key']).toBe('test-hol-key');
+        return new Response(JSON.stringify({ ok: true, agent: { uaid: 'uaid:aid:assay:1' } }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const submitted = await submitHcs14Registration({
+        payload,
+        apiKey: 'test-hol-key',
+        fetchFn: fetchMock as unknown as typeof fetch,
+      });
+      expect(submitted.status).toBe(201);
+      expect(submitted.uaid).toBe('uaid:aid:assay:1');
+    });
+  });
+
+  describe('verify-guard-hashscan.ts', () => {
+    it('collects AssayGuard.sol and all local .sol imports inside contracts/src/', () => {
+      const sources = collectSoliditySources('contracts/src/AssayGuard.sol');
+      const keys = Object.keys(sources);
+
+      expect(keys).toEqual([
+        'src/AssayGuard.sol',
+        'src/interfaces/IAssayGuard.sol',
+        'src/interfaces/ExternalInterfaces.sol',
+        'src/libraries/TickMathMinimal.sol',
+      ]);
+      for (const key of keys) {
+        expect(sources[key]?.content).toContain('pragma solidity ^0.8.30;');
+      }
+    });
+
+    it('resolves multi-hop recursive imports and rejects imports escaping allowed source dir', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'assay-sol-'));
+      tempDirsToRemove.push(dir);
+      const srcDir = join(dir, 'src');
+      const subDir = join(srcDir, 'sub');
+      mkdirSync(subDir, { recursive: true });
+
+      writeFileSync(
+        join(srcDir, 'Root.sol'),
+        `// SPDX-License-Identifier: MIT
+// import "./IgnoredCommented.sol";
+pragma solidity ^0.8.30;
+import {Mid} from "./sub/Mid.sol";
+contract Root {}`,
+      );
+      writeFileSync(
+        join(subDir, 'Mid.sol'),
+        `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+import "../Leaf.sol";
+library Mid {}`,
+      );
+      writeFileSync(
+        join(srcDir, 'Leaf.sol'),
+        `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+interface Leaf {}`,
+      );
+
+      const collected = collectSoliditySources(join(srcDir, 'Root.sol'));
+      expect(Object.keys(collected)).toEqual(['src/Root.sol', 'src/sub/Mid.sol', 'src/Leaf.sol']);
+
+      writeFileSync(
+        join(srcDir, 'BadEscape.sol'),
+        `pragma solidity ^0.8.30;\nimport "../../Outside.sol";\ncontract BadEscape {}`,
+      );
+      expect(() => collectSoliditySources(join(srcDir, 'BadEscape.sol'))).toThrow(/escapes/i);
+    });
+
+    it('builds Standard JSON Input with prague, runs=200, v0.8.30, and HashScan metadata', async () => {
+      const guardAddr: Address = '0x1111111111111111111111111111111111111111';
+      const payload = buildHashScanVerificationPayload({
+        address: guardAddr,
+        network: 'mainnet',
+        contractName: 'AssayGuard',
+      });
+
+      expect(payload.endpoint).toBe(DEFAULT_HASHSCAN_VERIFY_URL);
+      expect(payload.chain).toBe('295');
+      expect(payload.chainId).toBe(295);
+      expect(payload.compilerVersion).toBe(DEFAULT_SOLC_VERSION);
+      expect(payload.contractName).toBe('AssayGuard');
+      expect(payload.hashScanUrl).toBe(
+        `https://hashscan.io/mainnet/contract/${guardAddr}`,
+      );
+
+      expect(payload.standardJsonInput.language).toBe('Solidity');
+      expect(payload.standardJsonInput.settings.evmVersion).toBe('prague');
+      expect(payload.standardJsonInput.settings.optimizer).toEqual({
+        enabled: true,
+        runs: 200,
+      });
+      expect(payload.standardJsonInput.settings.outputSelection).toEqual({
+        '*': {
+          '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'],
+        },
+      });
+      expect(Object.keys(payload.standardJsonInput.sources)).toEqual([
+        'src/AssayGuard.sol',
+        'src/interfaces/IAssayGuard.sol',
+        'src/interfaces/ExternalInterfaces.sol',
+        'src/libraries/TickMathMinimal.sol',
+      ]);
+
+      const reparsed = JSON.parse(payload.requestBody.files['solc-input.json']) as Record<
+        string,
+        unknown
+      >;
+      expect(reparsed).toEqual(payload.standardJsonInput);
+
+      const testnetPayload = buildHashScanVerificationPayload({
+        address: guardAddr,
+        network: 'testnet',
+      });
+      expect(testnetPayload.chain).toBe('296');
+      expect(testnetPayload.hashScanUrl).toBe(
+        `https://hashscan.io/testnet/contract/${guardAddr}`,
+      );
+
+      expect(() =>
+        buildHashScanVerificationPayload({ address: '0xbad' }),
+      ).toThrow(/Invalid deployed contract EVM address/);
+      expect(() => parseVerifyGuardArgs(['--dry-run'])).toThrow(/Missing required --address/);
+
+      const mockFetch = vi.fn(async () => {
+        return new Response(JSON.stringify({ result: [{ status: 'perfect' }] }), {
+          status: 200,
+        });
+      });
+      const submitRes = await submitHashScanVerification(
+        payload,
+        mockFetch as unknown as typeof fetch,
+      );
+      expect(submitRes.status).toBe(200);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('buy-external-x402.ts', () => {
+    it('validates HTTPS URLs, Hedera 0.0.x IDs, and $0.05 spend cap', async () => {
+      const valid = parseBuyExternalCliArgs([
+        '--url',
+        'https://partner.example.com/v1/signal',
+        '--payee',
+        'partner-agent',
+        '--dry-run',
+      ]);
+      expect(valid.network).toBe('mainnet');
+      expect(valid.maxUsd).toBe(HARD_MAX_BUY_USD);
+      expect(valid.accountId).toBe('0.0.10976821');
+      expect(valid.topicId).toBe('0.0.10976874');
+      expect(valid.dryRun).toBe(true);
+
+      // Disallowed plain HTTP on external host
+      expect(() =>
+        parseBuyExternalCliArgs([
+          '--url',
+          'http://partner.example.com/v1/signal',
+          '--payee',
+          'partner-agent',
+        ]),
+      ).toThrow(/https:\/\//i);
+
+      // Invalid Hedera account / topic IDs
+      expect(() =>
+        parseBuyExternalCliArgs([
+          '--url',
+          'https://partner.example.com/v1/signal',
+          '--payee',
+          'partner-agent',
+          '--account-id',
+          '0x1111111111111111111111111111111111111111',
+        ]),
+      ).toThrow(/Invalid Hedera accountId/);
+      expect(() =>
+        parseBuyExternalCliArgs([
+          '--url',
+          'https://partner.example.com/v1/signal',
+          '--payee',
+          'partner-agent',
+          '--topic-id',
+          'bad-topic',
+        ]),
+      ).toThrow(/Invalid Hedera topicId/);
+
+      // Spend cap > $0.05 rejected unless --allow-higher-cap
+      expect(() =>
+        parseBuyExternalCliArgs([
+          '--url',
+          'https://partner.example.com/v1/signal',
+          '--payee',
+          'partner-agent',
+          '--max-usd',
+          '0.06',
+        ]),
+      ).toThrow(/hard spend cap/i);
+
+      const higher = parseBuyExternalCliArgs([
+        '--url',
+        'https://partner.example.com/v1/signal',
+        '--payee',
+        'partner-agent',
+        '--max-usd',
+        '0.10',
+        '--allow-higher-cap',
+      ]);
+      expect(higher.maxUsd).toBe(0.1);
+      expect(higher.allowHigherCap).toBe(true);
+
+      // Dry run must NOT touch network or keys
+      const dryRunRes = await executeExternalBuy({
+        url: 'https://partner.example.com/v1/signal',
+        payeeLabel: 'partner-agent',
+        dryRun: true,
+        nowSec: 1_765_000_000,
+      });
+      expect(dryRunRes.dryRun).toBe(true);
+      if (dryRunRes.dryRun) {
+        expect(dryRunRes.plannedHcsMessage.type).toBe('cost');
+        expect(dryRunRes.plannedHcsBytes).toBeLessThanOrEqual(HCS_MAX_MESSAGE_BYTES);
+      }
+    });
+
+    it('executes end-to-end purchase into SQLite and drains cost message to HCS under 1024 bytes', async () => {
+      const store = createAssayStore(':memory:');
+      storesToClose.push(store);
+
+      const receiptHeader = Buffer.from(
+        JSON.stringify({
+          transaction: '0.0.10976821@1765000010.000000000',
+          amount: '10000',
+          amountUsd: 0.01,
+          asset: '0.0.456858',
+        }),
+        'utf8',
+      ).toString('base64');
+
+      const mockFetch = vi.fn(async () => {
+        return new Response(JSON.stringify({ signal: 'bullish', confidence: 0.91 }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'PAYMENT-RESPONSE': receiptHeader,
+          },
+        });
+      });
+
+      const publishedMessages: Array<{ topicId: string; message: string }> = [];
+      const mockPublisher: HcsPublisher = {
+        submitMessage: vi.fn(async (topicId: string, message: string) => {
+          publishedMessages.push({ topicId, message });
+          return {
+            sequenceNumber: 1,
+            txId: '0.0.10976821@1765000012.000000000',
+          };
+        }),
+      };
+
+      const res = await executeExternalBuy({
+        url: 'https://partner.example.com/v1/signal',
+        payeeLabel: 'partner-agent',
+        network: 'mainnet',
+        maxUsd: 0.05,
+        accountId: '0.0.10976821',
+        topicId: '0.0.10976874',
+        fetchWithPayment: mockFetch as unknown as typeof fetch,
+        store,
+        publisher: mockPublisher,
+        nowSec: 1_765_000_015,
+      });
+
+      expect(res.dryRun).toBe(false);
+      if (!res.dryRun) {
+        expect(res.bought.amountUsd).toBe(0.01);
+        expect(res.bought.paymentTxHash).toBe('0.0.10976821@1765000010.000000000');
+        expect(res.drainResult?.sent).toBe(1);
+        expect(res.drainResult?.failed).toBe(0);
+      }
+
+      expect(store.getPendingHcs()).toHaveLength(0);
+      expect(publishedMessages).toHaveLength(1);
+
+      const sent = publishedMessages[0]!;
+      expect(sent.topicId).toBe('0.0.10976874');
+      expect(Buffer.byteLength(sent.message, 'utf8')).toBeLessThanOrEqual(HCS_MAX_MESSAGE_BYTES);
+
+      const parsedMsg = JSON.parse(sent.message) as Record<string, unknown>;
+      expect(parsedMsg.type).toBe('cost');
+      expect(parsedMsg.payee).toBe('partner-agent');
+      expect(parsedMsg.amountUsd).toBe(0.01);
+      expect(parsedMsg.txHash).toBe('0.0.10976821@1765000010.000000000');
+    });
+
+    it('enforces real createHederaX402Fetch spend cap and logs 402->200 cost via generated test key', async () => {
+      const store = createAssayStore(':memory:');
+      storesToClose.push(store);
+
+      const ephemeralKey = generatePrivateKey();
+      const ephemeralAddr = privateKeyToAccount(ephemeralKey).address;
+      expect(ephemeralAddr).toMatch(/^0x[0-9a-fA-F]{40}$/);
+
+      // 402 requesting $0.06 (60000 raw) must fail BEFORE signing when cap is $0.05
+      const expensiveChallenge = Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepts: [
+            {
+              scheme: 'exact',
+              network: 'hedera:mainnet',
+              asset: '0.0.456858',
+              amount: '60000',
+              payTo: '0.0.999999',
+              maxTimeoutSeconds: 60,
+              extra: { feePayer: '0.0.10571514' },
+            },
+          ],
+        }),
+        'utf8',
+      ).toString('base64');
+
+      const overCapBaseFetch = vi.fn(
+        async () =>
+          new Response('Payment Required', {
+            status: 402,
+            headers: { 'PAYMENT-REQUIRED': expensiveChallenge },
+          }),
+      );
+
+      const mockPublisher: HcsPublisher = {
+        submitMessage: vi.fn(async () => ({ sequenceNumber: 1, txId: 'hcs-tx-1' })),
+      };
+
+      await expect(
+        executeExternalBuy({
+          url: 'https://expensive-partner.example/v1/feed',
+          payeeLabel: 'expensive-partner',
+          network: 'mainnet',
+          maxUsd: 0.05,
+          accountId: '0.0.10976821',
+          topicId: '0.0.10976874',
+          privateKey: ephemeralKey,
+          baseFetch: overCapBaseFetch as unknown as typeof fetch,
+          store,
+          publisher: mockPublisher,
+        }),
+      ).rejects.toThrow(/X402_SPEND_CAP_EXCEEDED/);
+      expect(overCapBaseFetch).toHaveBeenCalledTimes(1);
+
+      // Legit $0.02 402 -> 200 retry succeeds via createHederaX402Fetch and drains cost row to HCS
+      const legitChallenge = Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepts: [
+            {
+              scheme: 'exact',
+              network: 'hedera:mainnet',
+              asset: '0.0.456858',
+              amount: '20000',
+              payTo: '0.0.999999',
+              maxTimeoutSeconds: 60,
+              extra: { feePayer: '0.0.10571514' },
+            },
+          ],
+        }),
+        'utf8',
+      ).toString('base64');
+      const settleReceipt = Buffer.from(
+        JSON.stringify({
+          transaction: '0.0.10976821@1765000020.000000000',
+          amountUsd: 0.02,
+        }),
+        'utf8',
+      ).toString('base64');
+
+      let step = 0;
+      const twoStepBaseFetch = vi.fn(async () => {
+        step += 1;
+        if (step === 1) {
+          return new Response('Payment Required', {
+            status: 402,
+            headers: { 'PAYMENT-REQUIRED': legitChallenge },
+          });
+        }
+        return new Response(JSON.stringify({ priceFeedOk: true }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'PAYMENT-RESPONSE': settleReceipt,
+          },
+        });
+      });
+
+      const drainedMessages: string[] = [];
+      const capturingPublisher: HcsPublisher = {
+        submitMessage: vi.fn(async (_topicId, message) => {
+          drainedMessages.push(message);
+          return { sequenceNumber: 2, txId: 'hcs-tx-2' };
+        }),
+      };
+
+      const buyRes = await executeExternalBuy({
+        url: 'https://peer-partner.example/v1/feed',
+        payeeLabel: 'peer-partner',
+        network: 'mainnet',
+        maxUsd: 0.05,
+        accountId: '0.0.10976821',
+        topicId: '0.0.10976874',
+        privateKey: ephemeralKey,
+        baseFetch: twoStepBaseFetch as unknown as typeof fetch,
+        store,
+        publisher: capturingPublisher,
+        nowSec: 1_765_000_025,
+      });
+
+      expect(buyRes.dryRun).toBe(false);
+      expect(twoStepBaseFetch).toHaveBeenCalledTimes(2);
+      expect(drainedMessages).toHaveLength(1);
+      const drainedJson = JSON.parse(drainedMessages[0]!) as Record<string, unknown>;
+      expect(drainedJson.type).toBe('cost');
+      expect(drainedJson.amountUsd).toBe(0.02);
+      expect(drainedJson.payee).toBe('peer-partner');
+      expect(Buffer.byteLength(drainedMessages[0]!, 'utf8')).toBeLessThanOrEqual(
+        HCS_MAX_MESSAGE_BYTES,
+      );
+    });
+  });
+
+  describe('CLI --dry-run executions (offline)', () => {
+    it('executes all 4 scripts cleanly with --dry-run and zero secrets', async () => {
+      const erc8004 = await runScriptDryRun('scripts/register-erc8004.ts', ['--dry-run']);
+      expect(erc8004.stderr).toBe('');
+      expect(erc8004.json.dryRun).toBe(true);
+      expect(erc8004.json.chainId).toBe(296);
+      expect(erc8004.json.registry).toBe(DEFAULT_ERC8004_REGISTRY);
+      expect(typeof erc8004.json.calldata).toBe('string');
+
+      const hcs14 = await runScriptDryRun('scripts/register-hcs14.ts', ['--dry-run']);
+      expect(hcs14.stderr).toBe('');
+      expect(hcs14.json.dryRun).toBe(true);
+      expect(hcs14.json.brokerUrl).toBe(DEFAULT_HOL_BROKER_URL);
+      expect((hcs14.json.payload as Record<string, unknown>).alias).toBe('assay-price-referee');
+
+      const verify = await runScriptDryRun('scripts/verify-guard-hashscan.ts', [
+        '--address',
+        '0x1111111111111111111111111111111111111111',
+        '--dry-run',
+      ]);
+      expect(verify.stderr).toBe('');
+      expect(verify.json.dryRun).toBe(true);
+      expect(verify.json.chainId).toBe(295);
+      expect(verify.json.evmVersion).toBe('prague');
+      expect(verify.json.compilerVersion).toBe(DEFAULT_SOLC_VERSION);
+      expect(verify.json.sourceKeys).toEqual([
+        'src/AssayGuard.sol',
+        'src/interfaces/IAssayGuard.sol',
+        'src/interfaces/ExternalInterfaces.sol',
+        'src/libraries/TickMathMinimal.sol',
+      ]);
+
+      const buy = await runScriptDryRun('scripts/buy-external-x402.ts', [
+        '--url',
+        'https://partner.example.com/v1/signal',
+        '--payee',
+        'partner-agent',
+        '--dry-run',
+      ]);
+      expect(buy.stderr).toBe('');
+      expect(buy.json.dryRun).toBe(true);
+      expect(buy.json.maxAmountUsdcRaw).toBe('50000');
+      expect((buy.json.plannedHcsMessage as Record<string, unknown>).type).toBe('cost');
+      expect(Number(buy.json.plannedHcsBytes)).toBeLessThanOrEqual(HCS_MAX_MESSAGE_BYTES);
+    }, 30_000);
+  });
+});
