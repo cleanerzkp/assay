@@ -116,7 +116,13 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           autocomplete="off"
           spellcheck="false"
         />
-        <button id="ens-resolve-btn" class="btn btn-primary" type="submit">Resolve name</button>
+        <button id="ens-resolve-btn" class="btn btn-primary" type="submit">
+          <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" />
+          </svg>
+          <span class="btn-label">Resolve name</span>
+        </button>
       </form>
 
       <div class="header-controls">
@@ -143,6 +149,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           <div class="verdict-row">
             <span id="verdict-word" class="verdict-word">CHECKING</span>
             <div class="verdict-badges">
+              <span id="x402-price-pill" class="x402-price-pill mono" data-tier="standard">$0.01 USDC</span>
               <span id="calibration-preview-tag" class="calibration-preview-tag" hidden>Calibration preview</span>
               <span id="verdict-reason" class="verdict-reason mono">LOADING</span>
             </div>
@@ -150,6 +157,11 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           <p id="verdict-summary" class="verdict-summary">
             Resolving ENSv2 identity and reading the latest signed HBAR/USDC verdict.
           </p>
+          <div class="gate-strip" role="group" aria-label="Guard preflight gates">
+            <span id="gate-oracle" class="gate-pill" data-state="pending">Oracle Fresh</span>
+            <span id="gate-bounds" class="gate-pill" data-state="pending">Bounds Clear</span>
+            <span id="gate-guard" class="gate-pill" data-state="pending">Guard &lt;= 150 bps</span>
+          </div>
         </div>
 
         <div class="price-matrix" aria-label="Reference price sources">
@@ -479,7 +491,13 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                     required
                   />
                   <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
-                  <button id="sim-submit" class="btn btn-primary" type="submit">Simulate guard</button>
+                  <button id="sim-submit" class="btn btn-primary" type="submit">
+                    <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M8 1.75 13 3.75v4c0 3.1-2.1 5.45-5 6.5-2.9-1.05-5-3.4-5-6.5v-4L8 1.75Z" />
+                      <path d="M5.75 8.15 7.25 9.65 10.5 6.4" />
+                    </svg>
+                    <span class="btn-label">Simulate guard</span>
+                  </button>
                 </div>
                 <div class="preset-chips" role="group" aria-label="Trade USD presets">
                   <button class="preset-chip" type="button" data-usd="2" aria-pressed="false">$2</button>

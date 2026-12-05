@@ -158,6 +158,24 @@ export function buildClientScript(): string {
     el.classList.add('reveal-update');
   }
 
+  function setButtonBusy(btn, busy, labelText) {
+    if (!btn) return;
+    btn.disabled = Boolean(busy);
+    if (busy) {
+      btn.setAttribute('aria-busy', 'true');
+    } else {
+      btn.removeAttribute('aria-busy');
+    }
+    if (labelText != null) {
+      var lbl = btn.querySelector('.btn-label');
+      if (lbl) {
+        lbl.textContent = labelText;
+      } else {
+        btn.textContent = labelText;
+      }
+    }
+  }
+
   /* Sliding Segmented Control Helper */
   function setSegmentedIndex(container, idx, activeAttr) {
     if (!container) return;
@@ -531,18 +549,23 @@ export function buildClientScript(): string {
     pulseReveal(container);
   }
 
-  /* Update Gauge & Verdict Display (live reading OR Calibration Inspector preview) */
+  /* Update Gauge, Verdict, x402 Price Pill, and 3-Gate Strip */
   function applyGaugeDisplay(opts) {
     var seal = $('verdict-seal');
     var word = $('verdict-word');
     var reason = $('verdict-reason');
     var summary = $('verdict-summary');
     var previewTag = $('calibration-preview-tag');
+    var pricePill = $('x402-price-pill');
+    var gateOracle = $('gate-oracle');
+    var gateBounds = $('gate-bounds');
+    var gateGuard = $('gate-guard');
 
     var statusKey = opts.statusKey || 'halt';
+    var reasonCode = opts.reason || 'UNKNOWN';
     if (seal) seal.dataset.status = statusKey;
     if (word) word.textContent = opts.word || statusKey.toUpperCase();
-    if (reason) reason.textContent = opts.reason || 'UNKNOWN';
+    if (reason) reason.textContent = reasonCode;
     if (summary) summary.textContent = opts.summary || 'Calibration reading loaded from signed snapshot.';
     if (previewTag) {
       if (opts.isPreview) {
@@ -553,6 +576,55 @@ export function buildClientScript(): string {
     }
 
     var gapPrimary = Number(opts.gapOraclePool || 0);
+    var isSurge = statusKey !== 'ok';
+    if (pricePill) {
+      pricePill.dataset.tier = isSurge ? 'surge' : 'standard';
+      pricePill.textContent = isSurge ? '$0.02 USDC surge' : '$0.01 USDC';
+    }
+
+    if (gateOracle) {
+      if (reasonCode === 'STALE_ORACLE') {
+        gateOracle.dataset.state = 'fail';
+        gateOracle.textContent = 'Oracle Stale';
+      } else if (reasonCode === 'THIRD_STALE') {
+        gateOracle.dataset.state = 'warn';
+        gateOracle.textContent = 'Oracle Fresh (Supra stale)';
+      } else {
+        gateOracle.dataset.state = 'pass';
+        gateOracle.textContent = 'Oracle Fresh';
+      }
+    }
+
+    if (gateBounds) {
+      if (reasonCode === 'BOUND_HIT') {
+        gateBounds.dataset.state = 'fail';
+        gateBounds.textContent = 'Bounds Hit';
+      } else {
+        gateBounds.dataset.state = 'pass';
+        gateBounds.textContent = 'Bounds Clear';
+      }
+    }
+
+    if (gateGuard) {
+      var guardBreached = gapPrimary > 150;
+      if (guardBreached && (gapPrimary >= 250 || reasonCode === 'GAP_HALT')) {
+        gateGuard.dataset.state = 'fail';
+        gateGuard.textContent = 'Guard <= 150 bps: HALT';
+      } else if (guardBreached) {
+        gateGuard.dataset.state = 'fail';
+        gateGuard.textContent = 'Guard <= 150 bps: REVERT GapTooWide';
+      } else if (statusKey === 'halt') {
+        gateGuard.dataset.state = 'fail';
+        gateGuard.textContent = 'Guard <= 150 bps: HALT';
+      } else if (statusKey === 'warn') {
+        gateGuard.dataset.state = 'warn';
+        gateGuard.textContent = 'Guard <= 150 bps: ALLOW';
+      } else {
+        gateGuard.dataset.state = 'pass';
+        gateGuard.textContent = 'Guard <= 150 bps: ALLOW';
+      }
+    }
+
     var primaryGapEl = $('ruler-primary-gap');
     renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
 
@@ -770,11 +842,7 @@ export function buildClientScript(): string {
     var btn = $('replay-btn');
     if (!snapshotId) return null;
 
-    if (btn) {
-      btn.disabled = true;
-      var btnLbl = btn.querySelector('.btn-label');
-      if (btnLbl) btnLbl.textContent = 'Replaying...';
-    }
+    setButtonBusy(btn, true, 'Replaying...');
     if (out) {
       out.innerHTML =
         buildReplayStepperHtml([
@@ -807,11 +875,7 @@ export function buildClientScript(): string {
       }
       return null;
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        var restoreLbl = btn.querySelector('.btn-label');
-        if (restoreLbl) restoreLbl.textContent = 'Replay at block';
-      }
+      setButtonBusy(btn, false, 'Replay at block');
     }
   }
 
@@ -911,10 +975,7 @@ export function buildClientScript(): string {
       return null;
     }
 
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Simulating...';
-    }
+    setButtonBusy(btn, true, 'Simulating...');
 
     try {
       var url = '/v1/check-trade?sellHbar=' + (sellHbar ? 'true' : 'false') + '&amountIn=' + encodeURIComponent(String(amt));
@@ -927,10 +988,7 @@ export function buildClientScript(): string {
       }
       return null;
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Simulate guard';
-      }
+      setButtonBusy(btn, false, 'Simulate guard');
     }
   }
 
@@ -1219,27 +1277,40 @@ export function buildClientScript(): string {
         '  maxAmountUsdcRaw: 50_000n,',
         '});',
         "const res = await fetch402('" + base + "/v1/integrity/HBAR');",
+        "if (!res.ok) throw new Error('Assay blocked: HTTP ' + res.status);",
         'const snapshot = await res.json();',
         "const check = await verifySnapshotSignature(snapshot, '" + signer + "', " + cid + ');',
-        "if (!res.ok || !check.valid || snapshot.status !== 'ok') {",
-        "  throw new Error('Assay blocked: ' + (snapshot.status || res.status));",
+        "if (!check.valid || snapshot.status !== 'ok') {",
+        "  throw new Error('Assay blocked: ' + snapshot.status);",
         '}',
       ].join('\\n');
     }
 
     if (tabKey === 'plugin') {
+      var clientFactory = net === 'testnet' ? 'Client.forTestnet()' : 'Client.forMainnet()';
       return [
+        "import { Client } from '@hiero-ledger/sdk';",
         "import { HederaAgentAPI, ToolDiscovery } from '@hashgraph/hedera-agent-kit';",
-        "import { AssayPriceIntegrityPolicy, assayPlugin } from './src/plugin/index.js';",
+        "import { createHederaX402Fetch } from './src/x402/buyer.js';",
+        "import { AssayAuditHook, AssayPriceIntegrityPolicy, assayPlugin } from './src/plugin/index.js';",
         '',
+        'const fetch402 = createHederaX402Fetch({',
+        '  accountId: process.env.HEDERA_ACCOUNT_ID,',
+        '  privateKey: process.env.HEDERA_PRIVATE_KEY,',
+        "  network: '" + net + "',",
+        '  maxAmountUsdcRaw: 50_000n,',
+        '});',
         'const policy = new AssayPriceIntegrityPolicy({',
         "  endpointUrl: '" + base + "/v1/integrity/HBAR',",
         '  fetchFn: fetch402,',
         "  expectedSigner: '" + signer + "',",
         '  chainId: ' + cid + ',',
         '});',
-        '',
-        'const config = { plugins: [assayPlugin], context: { hooks: [policy] } };',
+        'const client = ' + clientFactory + ';',
+        'const config = {',
+        '  plugins: [assayPlugin],',
+        '  context: { hooks: [policy, new AssayAuditHook({ policy })] },',
+        '};',
         'const tools = ToolDiscovery.createFromConfiguration(config).getAllTools(config.context, config);',
         'const api = new HederaAgentAPI(client, config.context, tools);',
       ].join('\\n');
@@ -1285,10 +1356,7 @@ export function buildClientScript(): string {
 
     state.ensName = cleanName;
     var resolveBtn = $('ens-resolve-btn');
-    if (resolveBtn) {
-      resolveBtn.disabled = true;
-      resolveBtn.textContent = 'Resolving...';
-    }
+    setButtonBusy(resolveBtn, true, 'Resolving...');
 
     var signalOpt = controller ? { signal: controller.signal } : undefined;
     var snapUrl = bootstrap.initialSnapshotId
@@ -1303,10 +1371,7 @@ export function buildClientScript(): string {
     if (seq !== bootSeq) return;
     inFlightEnsName = null;
 
-    if (resolveBtn) {
-      resolveBtn.disabled = false;
-      resolveBtn.textContent = 'Resolve name';
-    }
+    setButtonBusy(resolveBtn, false, 'Resolve name');
 
     var ensResult = settled[0];
     if (ensResult.status === 'fulfilled') {
@@ -1356,7 +1421,11 @@ export function buildClientScript(): string {
 
     var seqAtStart = bootSeq;
     var btn = $('refresh-telemetry-btn');
-    if (btn && isManual) btn.classList.add('is-spinning');
+    if (btn && isManual) {
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      btn.classList.add('is-spinning');
+    }
 
     var snapUrl = bootstrap.initialSnapshotId
       ? ('/v1/snapshot/' + encodeURIComponent(bootstrap.initialSnapshotId))
@@ -1377,7 +1446,11 @@ export function buildClientScript(): string {
         renderLedger(results[1].value);
       }
     } finally {
-      if (btn && isManual) btn.classList.remove('is-spinning');
+      if (btn && isManual) {
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+        btn.classList.remove('is-spinning');
+      }
     }
   }
 

@@ -135,12 +135,30 @@ describe('renderLivePage', () => {
     expect(html).toContain('3. Cross-rate & TWAP recompute');
     expect(html).toContain('4. Verdict match');
 
-    // Integrate Assay plate & snippet tabs
+    // Live x402 dynamic price pill & 3-gate decision strip
+    expect(html).toContain('id="x402-price-pill"');
+    expect(html).toContain('$0.01 USDC');
+    expect(html).toContain('$0.02 USDC surge');
+    expect(html).toContain('id="gate-oracle"');
+    expect(html).toContain('id="gate-bounds"');
+    expect(html).toContain('id="gate-guard"');
+
+    // Disabled cursor semantics + aria-busy icon-label preservation
+    expect(html).toContain('btn-label');
+    expect(html).toContain('aria-busy');
+    expect(html).toContain('cursor: not-allowed;');
+    expect(html).toContain('.btn[aria-busy="true"]:disabled');
+
+    // Integrate Assay plate & snippet tabs (standalone Agent Kit v4 Policy)
     expect(html).toContain('Integrate Assay (x402 &amp; Agent Kit v4)');
     expect(html).toContain('cURL 402');
     expect(html).toContain('x402 Buyer TS');
     expect(html).toContain('Agent Kit v4 Policy');
+    expect(html).toContain("import { Client } from '@hiero-ledger/sdk';");
     expect(html).toContain("import { HederaAgentAPI, ToolDiscovery } from '@hashgraph/hedera-agent-kit';");
+    expect(html).toContain("import { createHederaX402Fetch } from './src/x402/buyer.js';");
+    expect(html).toContain("import { AssayAuditHook, AssayPriceIntegrityPolicy, assayPlugin } from './src/plugin/index.js';");
+    expect(html).toContain('new AssayAuditHook({ policy })');
     expect(html).toContain('AssayPriceIntegrityPolicy');
     expect(html).toContain('createHederaX402Fetch');
     expect(html).toContain('https://assay.example.com/v1/integrity/HBAR');
