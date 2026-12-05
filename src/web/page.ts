@@ -85,9 +85,11 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>(function(){try{var t=localStorage.getItem('assay-theme');if(t==='dark'||t==='light'){document.documentElement.dataset.theme=t;}}catch(_e){}})();</script>
   <style>${ASSAY_STYLES}</style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to instrument</a>
   <header class="instrument-header">
     <div class="wrap header-inner">
       <a class="brand-mark" href="/">
@@ -114,7 +116,10 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           value="${safeEnsName}"
           placeholder="assay.eth"
           autocomplete="off"
+          autocapitalize="none"
+          autocorrect="off"
           spellcheck="false"
+          data-lpignore="true"
         />
         <button id="ens-resolve-btn" class="btn btn-primary" type="submit">
           <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -142,10 +147,10 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
     </div>
   </header>
 
-  <main class="wrap bench-main">${replayBannerHtml}
+  <main id="main-content" class="wrap bench-main" tabindex="-1">${replayBannerHtml}
     <section class="calibration-hero" aria-labelledby="hero-heading">
       <div class="verdict-column">
-        <div id="verdict-seal" class="verdict-seal" data-status="loading" aria-live="polite">
+        <div id="verdict-seal" class="verdict-seal" data-status="loading">
           <div class="verdict-row">
             <span id="verdict-word" class="verdict-word">CHECKING</span>
             <div class="verdict-badges">
@@ -154,7 +159,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
               <span id="verdict-reason" class="verdict-reason mono">LOADING</span>
             </div>
           </div>
-          <p id="verdict-summary" class="verdict-summary">
+          <p id="verdict-summary" class="verdict-summary" aria-live="polite" aria-atomic="true">
             Resolving ENSv2 identity and reading the latest signed HBAR/USDC verdict.
           </p>
           <div class="gate-strip" role="group" aria-label="Guard preflight gates">
@@ -211,7 +216,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
 
         <div class="ruler-stage" aria-label="Precision divergence ruler from 0 to 300 basis points">
           <div class="ruler-headroom-rail" aria-live="polite">
-            <div id="ruler-headroom-carrier" class="ruler-headroom-carrier" style="--headroom-p: 10;">
+            <div id="ruler-headroom-carrier" class="ruler-headroom-carrier">
               <span id="ruler-headroom-pill" class="ruler-headroom-pill mono" data-status="ok">Awaiting reading</span>
             </div>
           </div>
@@ -241,9 +246,9 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
 
           <div class="ruler-ticks mono">
             <span class="ruler-tick edge-left"><strong>0</strong>Agree</span>
-            <span class="ruler-tick" style="left: 33.333%;"><strong>100 bps</strong>Warn</span>
-            <span class="ruler-tick" style="left: 50%;"><strong>150 bps</strong>Guard cutoff</span>
-            <span class="ruler-tick" style="left: 83.333%;"><strong>250 bps</strong>Halt</span>
+            <span class="ruler-tick" style="left: 33.333%;"><strong><span class="tick-full">100 bps</span><span class="tick-short" aria-hidden="true">100</span></strong>Warn</span>
+            <span class="ruler-tick" style="left: 50%;"><strong><span class="tick-full">150 bps</span><span class="tick-short" aria-hidden="true">150</span></strong><span class="tick-full">Guard cutoff</span><span class="tick-short" aria-hidden="true">Cutoff</span></span>
+            <span class="ruler-tick" style="left: 83.333%;"><strong><span class="tick-full">250 bps</span><span class="tick-short" aria-hidden="true">250</span></strong>Halt</span>
             <span class="ruler-tick edge-right"><strong>300+</strong></span>
           </div>
         </div>
@@ -303,7 +308,14 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           </div>
           <div class="plate-body">
             <div id="proof-meta">
-              <p class="plate-note">Loading signed snapshot metadata...</p>
+              <div class="skeleton-stack" aria-hidden="true">
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-sm"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-lg"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-lg"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-sm"></span></div>
+              </div>
+              <p class="sr-only">Loading signed snapshot metadata…</p>
             </div>
 
             <div class="action-bar">
@@ -360,7 +372,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
               <h3 class="sub-heading">Recent HCS ledger entries</h3>
               <span class="plate-note">Anchored to Hedera Consensus Service</span>
             </div>
-            <div class="data-table-wrap scroll-table-wrap">
+            <div class="data-table-wrap scroll-table-wrap" tabindex="0" role="region" aria-label="Recent HCS ledger entries">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -395,7 +407,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                 <button id="shadow-filter-trades" class="segmented-btn" type="button" aria-pressed="false">Trades only</button>
               </div>
             </div>
-            <div class="data-table-wrap scroll-table-wrap">
+            <div class="data-table-wrap scroll-table-wrap" tabindex="0" role="region" aria-label="Shadow decisions">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -434,9 +446,9 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
               <div class="integrate-tabs-wrap">
                 <div id="integrate-segmented" class="segmented segmented-tabs" role="tablist" aria-label="Integration snippet format" style="--seg-count: 3; --seg-index: 0;">
                   <span class="segmented-thumb" aria-hidden="true"></span>
-                  <button id="tab-curl" class="segmented-btn" type="button" role="tab" data-tab="curl" aria-selected="true" aria-controls="integrate-code">cURL 402</button>
-                  <button id="tab-x402" class="segmented-btn" type="button" role="tab" data-tab="x402" aria-selected="false" aria-controls="integrate-code">x402 Buyer TS</button>
-                  <button id="tab-plugin" class="segmented-btn" type="button" role="tab" data-tab="plugin" aria-selected="false" aria-controls="integrate-code">Agent Kit v4 Policy</button>
+                  <button id="tab-curl" class="segmented-btn" type="button" role="tab" data-tab="curl" aria-selected="true" aria-controls="integrate-code" tabindex="0">cURL 402</button>
+                  <button id="tab-x402" class="segmented-btn" type="button" role="tab" data-tab="x402" aria-selected="false" aria-controls="integrate-code" tabindex="-1">x402 Buyer TS</button>
+                  <button id="tab-plugin" class="segmented-btn" type="button" role="tab" data-tab="plugin" aria-selected="false" aria-controls="integrate-code" tabindex="-1">Agent Kit v4 Policy</button>
                 </div>
               </div>
               <button id="copy-integrate-btn" class="btn btn-secondary btn-compact" type="button" data-copied="false">
@@ -444,7 +456,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                 <span class="btn-label">Copy snippet</span>
               </button>
             </div>
-            <pre id="integrate-code" class="code-well" role="tabpanel" aria-labelledby="tab-curl">${escapeHtml(initialCurlSnippet)}</pre>
+            <pre id="integrate-code" class="code-well" role="tabpanel" aria-labelledby="tab-curl" tabindex="0">${escapeHtml(initialCurlSnippet)}</pre>
           </div>
         </section>
       </div>
@@ -485,9 +497,13 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                     id="sim-amount"
                     class="text-input"
                     type="number"
+                    inputmode="decimal"
                     min="0.01"
                     step="any"
                     value="100"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-lpignore="true"
                     required
                   />
                   <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
@@ -509,7 +525,14 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             </form>
 
             <div id="sim-result" class="sim-result" aria-live="polite">
-              <p class="plate-note">Enter an amount and simulate to compute the guard's effective minimum output.</p>
+              <div class="skeleton-stack" aria-hidden="true">
+                <div class="skeleton-block sk-stamp"></div>
+                <div class="skeleton-block sk-floor"></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-sm"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+              </div>
+              <p class="sr-only">Enter an amount and simulate to compute the guard's effective minimum output.</p>
             </div>
           </div>
         </section>
@@ -521,7 +544,20 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           </div>
           <div class="plate-body">
             <div id="ens-content" aria-live="polite">
-              <p class="plate-note">Resolving ENSv2 records...</p>
+              <div class="skeleton-stack" aria-hidden="true">
+                <div class="skeleton-block sk-banner"></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-lg"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-lg"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
+                <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-sm"></span></div>
+                <div class="skeleton-fleet">
+                  <div class="skeleton-block sk-node"></div>
+                  <div class="skeleton-block sk-node"></div>
+                </div>
+              </div>
+              <p class="sr-only">Resolving ENSv2 records…</p>
             </div>
 
             <div id="permissions-matrix" class="perm-section">
@@ -593,6 +629,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
     </div>
   </footer>
 
+  <div id="sr-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   <script id="assay-bootstrap" type="application/json">${bootstrapJson}</script>
   <script>${clientScript}</script>
 </body>

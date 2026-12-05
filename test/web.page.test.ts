@@ -195,6 +195,146 @@ describe('renderLivePage', () => {
     expect(html).toContain('Promise.allSettled');
     expect(html).toContain('empty-state-box');
   });
+
+  it('implements P0-P2 motion, DOM performance, FOUC, WAAPI reveal, and accessibility hardening', () => {
+    const html = renderLivePage(BASE_OPTS);
+    const script = buildClientScript();
+
+    // P0.1: Synchronous theme FOUC guard script before <style> in <head>
+    const foucIdx = html.indexOf("localStorage.getItem('assay-theme')");
+    const styleIdx = html.indexOf('<style>');
+    expect(foucIdx).toBeGreaterThan(-1);
+    expect(styleIdx).toBeGreaterThan(foucIdx);
+    const foucScriptMatch = /<script>(\(function\(\)\{[\s\S]*?\}\)\(\);)<\/script>/.exec(html);
+    expect(foucScriptMatch).not.toBeNull();
+    expect(() => new Function(foucScriptMatch![1])).not.toThrow();
+
+    // P0.3: 4-step replay stepper cascade & inline currentColor status icons
+    expect(html).toContain('STEP_ICON_PAIR_HTML');
+    expect(html).toContain('step-ico-pending');
+    expect(html).toContain('step-ico-running');
+    expect(html).toContain('step-ico-pass');
+    expect(html).toContain('step-ico-fail');
+    expect(html).toContain('mountReplayView');
+    expect(html).toContain('data-cascade');
+
+    // P0.4: Guard simulator SVG crossfade pair & revert effective bar
+    expect(html).toContain('DECISION_ICON_PAIR_HTML');
+    expect(html).toContain('decision-icon-allow');
+    expect(html).toContain('decision-icon-revert');
+    expect(html).toContain('id="sim-floor-compare"');
+    expect(script).not.toContain('stampHead.innerHTML');
+
+    // P0.5: CLS=0 skeletons, real typographic ellipsis, sticky headers
+    expect(html).toContain('skeleton-stack');
+    expect(html).toContain('Loading signed snapshot metadata…');
+    expect(html).toContain('Resolving ENSv2 records…');
+    expect(script).toContain('Resolving…');
+    expect(script).toContain('Replaying…');
+    expect(script).toContain('Simulating…');
+
+    // P1.6: NumberFlow cold-load spin guard, diff-only updates, and .nf-sr screen-reader sibling
+    expect(script).toContain('hadPriorDigits');
+    expect(script).toContain('dataset.nfDigit');
+    expect(script).toContain('sr-only nf-sr');
+
+    // P1.7: Direct headroom transforms (zero inherited --headroom-p CSS variable)
+    expect(html).not.toContain('--headroom-p');
+
+    // P1.8: execCommand copy fallback
+    expect(script).toContain("document.execCommand('copy')");
+
+    // P1.9: Interruptible WAAPI reveal (zero offsetWidth forced reflow) & memoized 30s reconciliation
+    expect(script).not.toContain('offsetWidth');
+    expect(script).toContain('el.animate(keyframes, timing)');
+    expect(script).toContain('state.lastGaugeKey');
+    expect(script).toContain('dataset.renderKey');
+    expect(script).toContain('td.age-cell');
+
+    // P1.10: Independent race-condition AbortControllers, visibility polling, IntersectionObserver pause
+    expect(script).toContain('simController');
+    expect(script).toContain('replayController');
+    expect(script).toContain('pollController');
+    expect(script).toContain('stopPollTimer');
+    expect(script).toContain('startPollTimer');
+    expect(script).toContain('IntersectionObserver');
+    expect(script).toContain('dataset.offscreen');
+
+    // P2.11: Skip link, #sr-status live announcer, scoped aria-live, scrollable tabindex, input ergonomics
+    expect(html).toContain('<a class="skip-link" href="#main-content">Skip to instrument</a>');
+    expect(html).toContain('<main id="main-content" class="wrap bench-main" tabindex="-1">');
+    expect(html).toContain('<div id="sr-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>');
+    expect(html).toContain('<div id="verdict-seal" class="verdict-seal" data-status="loading">');
+    expect(html).toContain('<p id="verdict-summary" class="verdict-summary" aria-live="polite" aria-atomic="true">');
+    expect(html).toContain('role="tabpanel" aria-labelledby="tab-curl" tabindex="0"');
+    expect(html).toContain('class="data-table-wrap scroll-table-wrap" tabindex="0" role="region"');
+    expect(html).toContain('inputmode="decimal"');
+    expect(html).toContain('autocapitalize="none"');
+    expect(html).toContain('data-lpignore="true"');
+
+    // P2.12: Keyboard navigation + zero-animation arrow keys + roving tabindex on segmented controls
+    expect(script).toContain('wireSegmentedKeyboard');
+    expect(script).toContain("container.dataset.instant = 'true'");
+    expect(html).toContain('id="tab-curl" class="segmented-btn" type="button" role="tab" data-tab="curl" aria-selected="true" aria-controls="integrate-code" tabindex="0"');
+    expect(html).toContain('id="tab-x402" class="segmented-btn" type="button" role="tab" data-tab="x402" aria-selected="false" aria-controls="integrate-code" tabindex="-1"');
+
+    // P2.13: 375px ruler tick full/short split preserving canonical bps text
+    expect(html).toContain('<span class="tick-full">Guard cutoff</span><span class="tick-short" aria-hidden="true">Cutoff</span>');
+  });
+
+  it('prevents $10 cap SizeLimit false reverts, 992px tab clipping, poll lockups, abort leftovers, and desktop arrow hijack', () => {
+    const script = buildClientScript();
+
+    // 1. $10 cap preset derives unit prices from Chainlink oracle answers and floors down <= $10.00
+    expect(script).toContain('getOracleUnitPrices');
+    expect(script).toContain('snap.oracle.hbarUsd.answer');
+    expect(script).toContain('snap.oracle.usdcUsd.answer');
+    expect(script).toContain('Math.floor((usd / prices.hbarUsd) * 100) / 100');
+
+    // Execute the exact extracted preset math against pool.spot < oracle.hbarUsd and usdcUsd > 1.00
+    const fnMatch = /(function getOracleUnitPrices[\s\S]*?function computePresetInputAmount[\s\S]*?\n  \})/.exec(script);
+    expect(fnMatch).not.toBeNull();
+    const runPresetMath = new Function(
+      'snapshot',
+      'usd',
+      'sellHbar',
+      `var state = { snapshot: snapshot };\n${fnMatch![1]}\nreturn computePresetInputAmount(usd, sellHbar);`,
+    ) as (snapshot: unknown, usd: number, sellHbar: boolean) => number;
+
+    const divergentSnap = {
+      oracle: {
+        hbarUsd: { answer: '5081700' }, // $0.050817
+        usdcUsd: { answer: '100050000' }, // $1.0005
+        priceUsdc: '0.050792',
+      },
+      pool: { spot: '0.050400' }, // spot below oracle — previously triggered SizeLimit on $10 cap
+    };
+    const sell10Hbar = runPresetMath(divergentSnap, 10, true);
+    expect(sell10Hbar * 0.050817).toBeLessThanOrEqual(10);
+    expect(sell10Hbar * 0.050817).toBeGreaterThan(9.99);
+
+    const buy10Usdc = runPresetMath(divergentSnap, 10, false);
+    expect(buy10Usdc * 1.0005).toBeLessThanOrEqual(10);
+    expect(buy10Usdc * 1.0005).toBeGreaterThan(9.98);
+
+    // 2. 992px #tab-plugin horizontal overflow fix
+    expect(ASSAY_STYLES).toContain('flex: 1 1 380px;');
+    expect(ASSAY_STYLES).toContain('.segmented-tabs .segmented-btn {\n  padding: 0 0.5rem;');
+
+    // 3. Auto-poll cannot lock #refresh-telemetry-btn while manual refresh is in flight
+    expect(script).toContain('if (!isManual && (document.hidden || bootstrap.initialSnapshotId || pollController)) return;');
+    expect(script).not.toContain('if (btn && isManual) {\n          btn.disabled = false;');
+
+    // 4. Aborting in-flight work resets busy controls + empty tables memoize on 30s polls
+    expect(script).toContain("setButtonBusy($('sim-submit'), false, 'Simulate guard');");
+    expect(script).toContain("setButtonBusy($('replay-btn'), false, 'Replay at block');");
+    expect(script).toContain('if (eventsEl.dataset.renderKey === eventsKey) {');
+    expect(script).toContain('if (body.dataset.renderKey === shadowKey) {');
+
+    // 5. Desktop ArrowUp/ArrowDown stays unhijacked & rapid arrow presses preserve instant snap via _instantSeq
+    expect(script).toContain("window.matchMedia('(max-width: 600px)').matches");
+    expect(script).toContain('container._instantSeq === instantSeq');
+  });
 });
 
 describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
@@ -249,5 +389,55 @@ describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
     expect(ASSAY_STYLES).toContain('text-overflow: ellipsis');
     expect(ASSAY_STYLES).not.toMatch(/transition\s*:\s*all\b/i);
     expect(ASSAY_STYLES).not.toMatch(/scale\(\s*0\s*\)/);
+  });
+
+  it('enforces dark APCA signal/focus tokens, minimal will-change budget, sticky headers, reduced-motion View Transitions, and touch/responsive ergonomics', () => {
+    // Dark sRGB + P3 signal and focus-ring contrast fixes
+    expect(ASSAY_STYLES).toContain('--ok-signal:     oklch(0.72 0.16 152);');
+    expect(ASSAY_STYLES).toContain('--warn-signal:   oklch(0.76 0.14 76);');
+    expect(ASSAY_STYLES).toContain('--halt-signal:   oklch(0.68 0.185 24);');
+    expect(ASSAY_STYLES).toContain('--focus-ring:    oklch(0.74 0.118 250);');
+    expect(ASSAY_STYLES).toContain('--ok-signal:    oklch(0.72 0.215 152);');
+    expect(ASSAY_STYLES).toContain('--focus-ring:   oklch(0.74 0.148 250);');
+
+    // Minimal will-change GPU layer budget (segmented-thumb, ruler-active-fill, ruler-needle only)
+    const willChangeMatches = ASSAY_STYLES.match(/will-change:\s*transform;/g) ?? [];
+    expect(willChangeMatches.length).toBe(3);
+
+    // Sub-300ms NumberFlow + fast-start ruler deceleration + replay cascade
+    expect(ASSAY_STYLES).toContain('transition: transform 280ms var(--ease-out);');
+    expect(ASSAY_STYLES).toContain('transition: transform 260ms var(--ease-out);');
+    expect(ASSAY_STYLES).toContain('width: 1ch;');
+    expect(ASSAY_STYLES).toContain('contain: layout paint;');
+    expect(ASSAY_STYLES).toContain('transition-delay: calc(var(--step-i, 0) * 45ms);');
+    expect(ASSAY_STYLES).toContain('.floor-compare[data-decision="revert"] .floor-bar-fill[data-role="effective"]');
+
+    // Theme switching suppression + View Transitions + reduced motion
+    expect(ASSAY_STYLES).toContain('transition: none !important;');
+    expect(ASSAY_STYLES).toContain('::view-transition {\n  pointer-events: none;');
+    expect(ASSAY_STYLES).toContain('mix-blend-mode: normal;');
+    expect(ASSAY_STYLES).toContain('::view-transition-old(*),');
+    expect(ASSAY_STYLES).toContain('::view-transition-group(*),');
+
+    // Sticky table headers, CLS=0 reservations, containment, touch targets, responsive & finish
+    expect(ASSAY_STYLES).toContain('.scroll-table-wrap .data-table thead th');
+    expect(ASSAY_STYLES).toContain('position: sticky;');
+    expect(ASSAY_STYLES).toContain('#proof-meta {\n  min-height: 196px;');
+    expect(ASSAY_STYLES).toContain('#ens-content {\n  min-height: 520px;');
+    expect(ASSAY_STYLES).toContain('min-height: 360px;');
+    expect(ASSAY_STYLES).toContain('contain: layout style;');
+    expect(ASSAY_STYLES).toContain('content-visibility: auto;');
+    expect(ASSAY_STYLES).toContain('.segmented[data-instant="true"] .segmented-thumb');
+    expect(ASSAY_STYLES).toContain('@media (pointer: coarse)');
+    expect(ASSAY_STYLES).toContain('@media (max-width: 1040px)');
+    expect(ASSAY_STYLES).toContain('@media (prefers-contrast: more)');
+    expect(ASSAY_STYLES).toContain('--border-hairline: 0.5px;');
+    expect(ASSAY_STYLES).toContain('font-synthesis: none;');
+    expect(ASSAY_STYLES).toContain('-moz-osx-font-smoothing: grayscale;');
+    expect(ASSAY_STYLES).toContain('text-wrap: balance;');
+    expect(ASSAY_STYLES).toContain('text-wrap: pretty;');
+    expect(ASSAY_STYLES).toContain('::selection');
+    expect(ASSAY_STYLES).toContain('env(safe-area-inset-bottom)');
+    expect(ASSAY_STYLES).toContain('overflow-x: clip;');
   });
 });
