@@ -48,7 +48,18 @@ import {
   HARD_MAX_BUY_USD,
   parseBuyExternalCliArgs,
 } from '../scripts/buy-external-x402.js';
+import {
+  buildEnsStatusUpdatePlan,
+  DEFAULT_AGENT_KEY_ENV,
+  executeEnsStatusUpdate,
+  parseEnsStatusCliArgs,
+} from '../scripts/update-ens-status.js';
+import {
+  AGENT_STATUS_KEY,
+  PERMISSIONED_RESOLVER_ABI,
+} from '../src/ens/index.js';
 import { createAssayStore } from '../src/db/index.js';
+import { ENSV2_SEPOLIA } from '../src/config.js';
 import { HCS_MAX_MESSAGE_BYTES, type HcsPublisher } from '../src/hcs/index.js';
 import type { IAssayStore } from '../src/types.js';
 
@@ -959,6 +970,191 @@ interface Leaf {}`,
       expect(buy.json.maxAmountUsdcRaw).toBe('50000');
       expect((buy.json.plannedHcsMessage as Record<string, unknown>).type).toBe('cost');
       expect(Number(buy.json.plannedHcsBytes)).toBeLessThanOrEqual(HCS_MAX_MESSAGE_BYTES);
+
+      const ensStatus = await runScriptDryRun('scripts/update-ens-status.ts', [
+        '--dry-run',
+        '--name',
+        'referee.assay.eth',
+        '--resolver',
+        '0x000000000000000000000000000000000000dEaD',
+        '--status',
+        'ok',
+        '--reason',
+        'OK',
+        '--snapshot-id',
+        'sn-0042',
+      ]);
+      expect(ensStatus.stderr).toBe('');
+      expect(ensStatus.json.dryRun).toBe(true);
+      expect(ensStatus.json.chain).toBe('sepolia');
+      expect(ensStatus.json.value).toBe('ok:OK:sn-0042');
+      expect(String(ensStatus.json.calldata)).toMatch(/^0xc7279f88/);
     }, 30_000);
+  });
+
+  describe('scripts/update-ens-status.ts (Sepolia delegated agent-status updater)', () => {
+    const exampleRpc = 'https://fixture-user:fixture-pass@rpc.example/fixture-path?token=fixture-query';
+    const statusArgs = ['--name', 'referee.assay.eth', '--resolver', '0x000000000000000000000000000000000000dEaD'];
+
+    it('keeps custom RPC credentials out of dry-run output, command templates, and argument errors', async () => {
+      const { stdout, stderr, json } = await runScriptDryRun('scripts/update-ens-status.ts', [
+        ...statusArgs, '--rpc-url', exampleRpc, '--dry-run',
+      ]);
+      expect(stdout + stderr).not.toMatch(/fixture-(user|pass|path|query)/);
+      expect(json.castSendTemplate).toContain('--rpc-url "$SEPOLIA_RPC_URL"');
+      expect(() => buildEnsStatusUpdatePlan(parseEnsStatusCliArgs([
+        ...statusArgs, '--rpc-url', 'fixture-path',
+      ]))).toThrow(/^Invalid rpcUrl URL$/);
+    });
+
+    it('requires deployed bytecode before sending and reports failures without RPC diagnostics', async () => {
+      const plan = buildEnsStatusUpdatePlan(parseEnsStatusCliArgs([...statusArgs, '--rpc-url', exampleRpc]));
+      const walletClient = { account: { address: zeroAddress }, sendTransaction: vi.fn() };
+      const publicClient = {
+        getCode: vi.fn().mockResolvedValue(undefined),
+        call: vi.fn(),
+        waitForTransactionReceipt: vi.fn(),
+        getEnsText: vi.fn(),
+      };
+      await expect(executeEnsStatusUpdate(plan, { publicClient, walletClient })).rejects.toThrow(/no (deployed )?(byte)?code/i);
+      expect(publicClient.getCode).toHaveBeenCalledWith({ address: plan.resolver });
+      expect(publicClient.call).not.toHaveBeenCalled();
+      expect(walletClient.sendTransaction).not.toHaveBeenCalled();
+
+      publicClient.getCode.mockRejectedValue(new Error('Request failed for ' + exampleRpc));
+      const failure = await executeEnsStatusUpdate(plan, { publicClient, walletClient }).catch(e => e);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.message).not.toContain('fixture-');
+    });
+
+    it('rejects a successful receipt when the ENS record at that block differs from the intended value', async () => {
+      const plan = buildEnsStatusUpdatePlan(parseEnsStatusCliArgs(statusArgs));
+      const txHash = `0x${'ab'.repeat(32)}` as Hex;
+      const publicClient = {
+        getCode: vi.fn().mockResolvedValue('0x6000'),
+        call: vi.fn(),
+        waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: 'success', blockNumber: 23n }),
+        getEnsText: vi.fn().mockResolvedValue('old status'),
+      };
+      const walletClient = { account: { address: zeroAddress }, sendTransaction: vi.fn().mockResolvedValue(txHash) };
+      await expect(executeEnsStatusUpdate(plan, { publicClient, walletClient })).rejects.toThrow(new RegExp(txHash));
+      expect(publicClient.getEnsText).toHaveBeenCalledWith({
+        name: plan.name,
+        key: AGENT_STATUS_KEY,
+        universalResolverAddress: ENSV2_SEPOLIA.universalResolver,
+        blockNumber: 23n,
+      });
+    });
+
+    it('encodes exact setText calldata, rejects *OWNER* --key-env, and rejects zero resolver in live mode', () => {
+      const opts = parseEnsStatusCliArgs([
+        '--dry-run',
+        '--name',
+        'referee.assay.eth',
+        '--resolver',
+        '0x000000000000000000000000000000000000dEaD',
+        '--status',
+        'ok',
+        '--reason',
+        'OK',
+        '--snapshot-id',
+        'sn-0042',
+      ]);
+      const plan = buildEnsStatusUpdatePlan(opts);
+      expect(plan.keyEnv).toBe(DEFAULT_AGENT_KEY_ENV);
+      expect(plan.value).toBe('ok:OK:sn-0042');
+      expect(plan.calldata.startsWith('0xc7279f88')).toBe(true);
+
+      const decoded = decodeFunctionData({
+        abi: PERMISSIONED_RESOLVER_ABI,
+        data: plan.calldata,
+      });
+      expect(decoded.functionName).toBe('setText');
+      expect(decoded.args[1]).toBe(AGENT_STATUS_KEY);
+      expect(decoded.args[2]).toBe('ok:OK:sn-0042');
+
+      expect(() =>
+        parseEnsStatusCliArgs([
+          '--name',
+          'referee.assay.eth',
+          '--key-env',
+          'MAINNET_OWNER_PRIVATE_KEY',
+        ]),
+      ).toThrow(/owner/i);
+
+      expect(() =>
+        buildEnsStatusUpdatePlan({
+          name: 'referee.assay.eth',
+          resolver: zeroAddress,
+          status: 'ok',
+          reason: 'OK',
+          snapshotId: 'sn-0042',
+          rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+          keyEnv: DEFAULT_AGENT_KEY_ENV,
+          dryRun: false,
+          help: false,
+        }),
+      ).toThrow(/Zero address/);
+    });
+
+    it('simulates before broadcasting and aborts cleanly when PermissionedResolver reverts', async () => {
+      const agentAddress = privateKeyToAccount(generatePrivateKey()).address;
+      const plan = buildEnsStatusUpdatePlan({
+        name: 'trader.assay.eth',
+        resolver: '0x000000000000000000000000000000000000bEEF',
+        status: 'warn',
+        reason: 'GAP_WARN',
+        snapshotId: 'sn-0099',
+        rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+        keyEnv: DEFAULT_AGENT_KEY_ENV,
+        dryRun: false,
+        help: false,
+      });
+
+      const sendMock = vi.fn();
+      await expect(
+        executeEnsStatusUpdate(plan, {
+          publicClient: {
+            getCode: vi.fn().mockResolvedValue('0x6000'),
+            getEnsText: vi.fn(),
+            call: vi.fn(async () => {
+              throw new Error('AccessControlUnauthorizedAccount');
+            }),
+            waitForTransactionReceipt: vi.fn(),
+          },
+          walletClient: {
+            account: { address: agentAddress },
+            sendTransaction: sendMock,
+          },
+        }),
+      ).rejects.toThrow(/grantSetterRoles/i);
+      expect(sendMock).not.toHaveBeenCalled();
+
+      const fakeTxHash = `0x${'ab'.repeat(32)}` as Hex;
+      const callMock = vi.fn(async () => '0x');
+      const liveRes = await executeEnsStatusUpdate(plan, {
+        publicClient: {
+          getCode: vi.fn().mockResolvedValue('0x6000'),
+          getEnsText: vi.fn().mockResolvedValue(plan.value),
+          call: callMock,
+          waitForTransactionReceipt: vi.fn(async () => ({
+            status: 'success',
+            blockNumber: 7_654_321n,
+          })),
+        },
+        walletClient: {
+          account: { address: agentAddress },
+          sendTransaction: vi.fn(async () => fakeTxHash),
+        },
+      });
+
+      expect(callMock).toHaveBeenCalledTimes(1);
+      expect(liveRes.dryRun).toBe(false);
+      if (!liveRes.dryRun) {
+        expect(liveRes.txHash).toBe(fakeTxHash);
+        expect(liveRes.blockNumber).toBe('7654321');
+        expect(liveRes.etherscanUrl).toBe(`https://sepolia.etherscan.io/tx/${fakeTxHash}`);
+      }
+    });
   });
 });
