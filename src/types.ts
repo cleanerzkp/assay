@@ -365,8 +365,12 @@ export interface AssayConfig {
   guardAddress: Address | null;
   x402FacilitatorUrl: string;
   x402FallbackFacilitatorUrl: string | null;
-  anthropicApiKey: string | null;
-  anthropicModel: string;
+  decision: {
+    provider: 'anthropic' | 'openai';
+    apiKey: string | null;
+    model: string;
+  };
+  agentLoopEnabled: boolean;
   healthchecksPingUrl: string | null;
   ensName: string;
   sepoliaRpcUrl: string;

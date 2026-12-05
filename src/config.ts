@@ -175,6 +175,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const network: HederaNetwork = env.HEDERA_NETWORK === 'testnet' ? 'testnet' : 'mainnet';
   const netInfo = HEDERA_ADDRESSES[network];
 
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || null;
+  const openaiKey = env.OPENAI_API_KEY?.trim() || null;
+  const provider = env.DECISION_PROVIDER?.trim() || (openaiKey && !anthropicKey ? 'openai' : 'anthropic');
+  if (provider !== 'openai' && provider !== 'anthropic') {
+    throw new Error('DECISION_PROVIDER must be openai or anthropic');
+  }
+  const decision: AssayConfig['decision'] = provider === 'openai'
+    ? { provider, apiKey: openaiKey, model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' }
+    : { provider, apiKey: anthropicKey, model: env.ANTHROPIC_MODEL?.trim() || 'claude-sonnet-4-5' };
+  const loopEnabled = env.AGENT_LOOP_ENABLED?.trim().toLowerCase() || 'true';
+  if (loopEnabled !== 'true' && loopEnabled !== 'false') {
+    throw new Error('AGENT_LOOP_ENABLED must be true or false');
+  }
+
   const traderAccountId = env.TRADER_ACCOUNT_ID?.trim() || null;
   if (traderAccountId && !isValidHederaAccountId(traderAccountId)) {
     throw new Error(
@@ -202,8 +216,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       env.X402_FACILITATOR_URL?.trim() || 'https://api.blocky402.com'
     ).replace(/\/+$/, ''),
     x402FallbackFacilitatorUrl: env.X402_FALLBACK_FACILITATOR_URL?.trim() || null,
-    anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || null,
-    anthropicModel: env.ANTHROPIC_MODEL?.trim() || 'claude-sonnet-4-5',
+    decision,
+    agentLoopEnabled: loopEnabled === 'true' && Boolean(decision.apiKey),
     healthchecksPingUrl: env.HEALTHCHECKS_PING_URL?.trim() || null,
     ensName: env.ENS_NAME?.trim() || 'assay.eth',
     sepoliaRpcUrl: env.SEPOLIA_RPC_URL?.trim() || ENSV2_SEPOLIA.defaultRpcUrl,

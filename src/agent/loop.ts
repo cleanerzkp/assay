@@ -16,7 +16,6 @@ import {
 import { parseHederaPrivateKey } from '../hcs/outbox.js';
 import { buildSnapshot } from '../snapshot/index.js';
 import type {
-  AgentDecision,
   AssayConfig,
   GuardExecutionResult,
   GuardTradeParams,
@@ -32,6 +31,7 @@ import {
   decideTrade,
   type BoughtExternalInput,
   type DecisionGeneratorRequest,
+  type ProposedDecision,
 } from './decider.js';
 
 export const DEFAULT_AGENT_INTERVAL_MS = 300_000; // 5 minutes
@@ -61,7 +61,7 @@ export interface LowRunwayAlert {
 
 export interface AgentCycleResult {
   snapshot: SignedSnapshot;
-  proposed: AgentDecision;
+  proposed: ProposedDecision;
   clamped: ClampedDecisionWithControl;
   execution: GuardExecutionResult | null;
   tradeAttempted: boolean;

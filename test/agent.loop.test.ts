@@ -303,6 +303,7 @@ describe('agent decider & guard ABI safety', () => {
   it('gives the model zero tools: one structured decision is its only output', async () => {
     generateTextMock.mockResolvedValueOnce({
       output: { action: 'hold', sellHbar: true, amountUsd: 0, reason: 'model-hold' },
+      response: { id: 'anthropic-fixture', modelId: 'claude-sonnet-4-5' },
     });
     const config = loadConfig({ HEDERA_NETWORK: 'mainnet', ANTHROPIC_API_KEY: 'test-key' });
 
@@ -312,6 +313,7 @@ describe('agent decider & guard ABI safety', () => {
     expect(generateTextMock).toHaveBeenCalledTimes(1);
     const options = generateTextMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(options.output).toBeDefined();
+    expect(options.model).toMatchObject({ provider: 'anthropic.messages', modelId: 'claude-sonnet-4-5' });
     for (const key of ['tools', 'toolChoice', 'activeTools']) {
       expect(options).not.toHaveProperty(key);
     }
@@ -322,6 +324,73 @@ describe('agent decider & guard ABI safety', () => {
       .filter((file) => file.endsWith('.ts'))
       .filter((file) => /from ['"](ai|@ai-sdk\/[^'"]+)['"]/.test(readFileSync(new URL(file, srcRoot), 'utf8')));
     expect(modelImporters).toEqual(['agent/decider.ts']);
+  });
+
+  it('uses the selected OpenAI model without tools and attributes the validated response', async () => {
+    const config = loadConfig({
+      DECISION_PROVIDER: 'openai',
+      OPENAI_API_KEY: 'test-openai',
+      OPENAI_MODEL: 'project-model',
+      ANTHROPIC_API_KEY: 'test-anthropic',
+    });
+    generateTextMock.mockResolvedValueOnce({
+      output: { action: 'hold', sellHbar: false, amountUsd: 0, reason: 'Balanced' },
+      response: { id: 'response-fixture', modelId: 'project-model-snapshot' },
+    });
+    const decision = await decideTrade({ snapshot: makeSnapshot(), portfolio: makePortfolio(), config });
+    const call = generateTextMock.mock.lastCall?.[0];
+    expect(call.model).toMatchObject({ provider: 'openai.responses', modelId: 'project-model' });
+    expect(call).not.toHaveProperty('tools');
+    expect(call.maxRetries).toBe(0);
+    expect(call.providerOptions).toMatchObject({ openai: { store: false } });
+    expect(call.providerOptions.openai).not.toHaveProperty('reasoningEffort');
+    expect(decision.provenance).toEqual({
+      source: 'model', provider: 'openai', model: 'project-model-snapshot', responseId: 'response-fixture',
+    });
+  });
+
+  it('selects OpenAI when it is the only key and keeps Anthropic priority for existing configurations', () => {
+    expect(loadConfig({ OPENAI_API_KEY: 'test-openai' }).decision).toMatchObject({
+      provider: 'openai', apiKey: 'test-openai', model: 'gpt-6-luna',
+    });
+    expect(loadConfig({ ANTHROPIC_API_KEY: 'test-anthropic', OPENAI_API_KEY: 'test-openai' }).decision)
+      .toMatchObject({ provider: 'anthropic', apiKey: 'test-anthropic' });
+    expect(() => loadConfig({ DECISION_PROVIDER: 'typo' })).toThrow(/DECISION_PROVIDER/);
+  });
+
+  it('does not switch providers when a selected key is absent or attribute a fallback to the model', async () => {
+    const config = loadConfig({ DECISION_PROVIDER: 'openai', ANTHROPIC_API_KEY: 'test-anthropic' });
+    const params = { snapshot: makeSnapshot(), portfolio: makePortfolio(), config };
+    const calls = generateTextMock.mock.calls.length;
+    const missing = await decideTrade(params);
+    expect(generateTextMock).toHaveBeenCalledTimes(calls);
+    expect(missing.reason).toContain('OPENAI_API_KEY');
+    expect(missing.provenance).toEqual({ source: 'fallback' });
+    generateTextMock.mockRejectedValueOnce(new Error('Invalid API key sk-proj-SYNTHETIC_DO_NOT_LOG'));
+    const failed = await decideTrade({ ...params, config: loadConfig({ OPENAI_API_KEY: 'test-openai' }) });
+    expect(failed.provenance).toEqual({ source: 'fallback' });
+    expect(failed.reason).not.toContain('SYNTHETIC');
+    const injected = await decideTrade({
+      ...params, generateDecisionFn: async () => ({ action: 'hold', sellHbar: false, amountUsd: 0, reason: 'Fixture' }),
+    });
+    expect(injected.provenance).toEqual({ source: 'injected' });
+  });
+
+  it('can stage a credential for a single call while leaving the scheduled loop off', () => {
+    expect(loadConfig({ OPENAI_API_KEY: 'test-openai' }).agentLoopEnabled).toBe(true);
+    expect(loadConfig({ OPENAI_API_KEY: 'test-openai', AGENT_LOOP_ENABLED: 'false' }).agentLoopEnabled).toBe(false);
+    expect(loadConfig({}).agentLoopEnabled).toBe(false);
+    expect(() => loadConfig({ AGENT_LOOP_ENABLED: 'typo' })).toThrow(/AGENT_LOOP_ENABLED/);
+  });
+
+  it('uses the low-latency reasoning setting only with the Luna default', async () => {
+    const config = loadConfig({ OPENAI_API_KEY: 'test-openai' });
+    generateTextMock.mockResolvedValueOnce({
+      output: { action: 'hold', sellHbar: false, amountUsd: 0, reason: 'Balanced' },
+      response: { id: 'response-fixture', modelId: 'gpt-6-luna' },
+    });
+    await decideTrade({ snapshot: makeSnapshot(), portfolio: makePortfolio(), config });
+    expect(generateTextMock.mock.lastCall?.[0].providerOptions.openai.reasoningEffort).toBe('none');
   });
 
   it('falls back safely to hold when API key is missing, model throws, or output fails Zod', async () => {

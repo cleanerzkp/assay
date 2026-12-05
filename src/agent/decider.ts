@@ -1,5 +1,6 @@
 import { generateText, Output } from 'ai';
-import { anthropic, createAnthropic } from '@ai-sdk/anthropic';
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { createOpenAI } from '@ai-sdk/openai';
 import type { AgentDecision, AssayConfig, PortfolioState, SignedSnapshot } from '../types.js';
 import { AgentDecisionSchema, safeParseAgentDecision } from './schema.js';
 
@@ -18,8 +19,7 @@ export interface BoughtExternalInput {
 export interface DecideTradeConfig
   extends Pick<
     AssayConfig,
-    | 'anthropicApiKey'
-    | 'anthropicModel'
+    | 'decision'
     | 'maxTradeUsd'
     | 'maxDailyUsd'
     | 'warnGapBps'
@@ -31,6 +31,12 @@ export interface DecisionGeneratorRequest {
   instructions: string;
   prompt: string;
   model: string;
+}
+
+export interface ProposedDecision extends AgentDecision {
+  provenance:
+    | { source: 'model'; provider: AssayConfig['decision']['provider']; model: string; responseId: string }
+    | { source: 'fallback' | 'injected' };
 }
 
 export interface DecideTradeParams {
@@ -78,7 +84,7 @@ export function sanitizeUntrustedData(raw: string, maxChars = MAX_BOUGHT_BODY_CH
   return `${withoutTags.slice(0, maxChars)}...[truncated]`;
 }
 
-function makeFallbackHold(reasonDetail: string): AgentDecision {
+function makeFallbackHold(reasonDetail: string): ProposedDecision {
   const clean = reasonDetail.replace(/\s+/g, ' ').trim();
   const full = `Fallback hold: ${clean || 'decision unavailable'}`;
   return {
@@ -86,18 +92,17 @@ function makeFallbackHold(reasonDetail: string): AgentDecision {
     sellHbar: false,
     amountUsd: 0,
     reason: full.slice(0, MAX_REASON_CHARS),
+    provenance: { source: 'fallback' },
   };
 }
 
 function formatErrorBrief(err: unknown): string {
-  if (err instanceof Error) {
-    const name = err.name || 'Error';
-    const msg = err.message || 'unknown error';
-    // Avoid exposing secret-like tokens if an upstream SDK embeds headers/keys
-    const redacted = msg.replace(/sk-ant-[a-zA-Z0-9_-]+/g, '[redacted-key]');
-    return `${name}: ${redacted}`.slice(0, 180);
+  // Upstream free-form error messages may include credentials and are persisted in the ledger.
+  if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) return 'timed out';
+  if (err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number') {
+    return `HTTP ${err.statusCode}`;
   }
-  return String(err).slice(0, 180);
+  return 'request failed';
 }
 
 /**
@@ -214,7 +219,7 @@ export function buildDecisionPrompt(params: {
  * Never throws: missing API key, timeouts, model errors, or invalid outputs
  * all collapse to a safe deterministic hold decision.
  */
-export async function decideTrade(params: DecideTradeParams): Promise<AgentDecision> {
+export async function decideTrade(params: DecideTradeParams): Promise<ProposedDecision> {
   const { snapshot, portfolio, boughtInputs, config, nowSec, generateDecisionFn } = params;
 
   const prompt = buildDecisionPrompt({
@@ -230,30 +235,33 @@ export async function decideTrade(params: DecideTradeParams): Promise<AgentDecis
       const raw = await generateDecisionFn({
         instructions: AGENT_DECIDER_INSTRUCTIONS,
         prompt,
-        model: config.anthropicModel,
+        model: config.decision.model,
       });
       const parsed = safeParseAgentDecision(raw);
       if (!parsed.success) {
         return makeFallbackHold(`invalid model decision (${parsed.error})`);
       }
-      return parsed.data;
+      return { ...parsed.data, provenance: { source: 'injected' } };
     } catch (err) {
       return makeFallbackHold(`model invocation failed (${formatErrorBrief(err)})`);
     }
   }
 
-  if (!config.anthropicApiKey || config.anthropicApiKey.trim() === '') {
-    return makeFallbackHold('ANTHROPIC_API_KEY is not configured');
+  const { provider, apiKey, model } = config.decision;
+  if (!apiKey) {
+    return makeFallbackHold(`${provider.toUpperCase()}_API_KEY is not configured`);
   }
 
   try {
-    const provider =
-      config.anthropicApiKey !== process.env.ANTHROPIC_API_KEY
-        ? createAnthropic({ apiKey: config.anthropicApiKey })
-        : anthropic;
-
-    const { output } = await generateText({
-      model: provider(config.anthropicModel),
+    const openai = provider === 'openai';
+    const { output, response } = await generateText({
+      model: openai ? createOpenAI({ apiKey }).responses(model) : createAnthropic({ apiKey })(model),
+      ...(openai ? {
+        maxRetries: 0,
+        providerOptions: {
+          openai: { store: false, ...(model === 'gpt-6-luna' ? { reasoningEffort: 'none' } : {}) },
+        },
+      } : {}),
       instructions: AGENT_DECIDER_INSTRUCTIONS,
       prompt,
       output: Output.object({ schema: AgentDecisionSchema }),
@@ -264,7 +272,10 @@ export async function decideTrade(params: DecideTradeParams): Promise<AgentDecis
     if (!parsed.success) {
       return makeFallbackHold(`model output failed schema validation (${parsed.error})`);
     }
-    return parsed.data;
+    return {
+      ...parsed.data,
+      provenance: { source: 'model', provider, model: response.modelId, responseId: response.id },
+    };
   } catch (err) {
     return makeFallbackHold(`model error (${formatErrorBrief(err)})`);
   }

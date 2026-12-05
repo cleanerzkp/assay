@@ -132,7 +132,7 @@ async function main(): Promise<void> {
   let agentLoopHandle: AgentLoopHandle | null = null;
   let snapshotTimer: ReturnType<typeof setInterval> | null = null;
 
-  if (config.anthropicApiKey) {
+  if (config.agentLoopEnabled) {
     agentLoopHandle = startAgentLoop({
       config,
       store,
@@ -154,14 +154,14 @@ async function main(): Promise<void> {
         );
       },
     });
-    console.log('[assay] Autonomous agent loop started (5m cadence).');
+    console.log(`[assay] Autonomous agent loop started (5m cadence, ${config.decision.provider}/${config.decision.model}).`);
   } else {
     snapshotTimer = setInterval(() => {
       void refreshSnapshotOnce();
     }, SNAPSHOT_REFRESH_INTERVAL_MS);
     snapshotTimer.unref?.();
     console.log(
-      '[assay] ANTHROPIC_API_KEY unset; running 5m snapshot refresh timer without LLM agent loop.',
+      '[assay] Running 5m snapshot refresh timer. The decision loop is disabled or its provider key is unset.',
     );
   }
 
