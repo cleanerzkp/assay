@@ -12,3 +12,4 @@ Save a record when a session meaningfully shapes the project: planning and scope
 | `01` | Core Build Swarm (Snapshot, Guard, x402/HCS/MCP, Agent Loop, ENSv2 & Live Page) | 2026-12-04 07:30–08:40 | [`01-core-build-swarm.md`](./01-core-build-swarm.md) |
 | `02` | Friday Pre-Mainnet Adversarial Security Audit & Remediation | 2026-12-04 10:10–11:25 | [`02-friday-adversarial-audit.md`](./02-friday-adversarial-audit.md) |
 | `02b` | Overnight Polishing & Submission Readiness Swarm (Plugin, Scripts, UI, Audit, Runbook) | 2026-12-04 23:04–23:25 | [`02-overnight-swarm.md`](./02-overnight-swarm.md) |
+| `03` | S-Tier UI Motion, Transitions & Smart-Contract Security Audit Swarm | 2026-12-05 18:39–20:07 | [`03-ui-motion-contract-audit-swarm.md`](./03-ui-motion-contract-audit-swarm.md) |

@@ -3,7 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import type { Address } from 'viem';
 import { z } from 'zod';
 import { EVM_ADDRESS_REGEX } from '../config.js';
-import { evaluateTradeCheck } from '../snapshot/index.js';
+import { evaluateTradeCheck, validateSignedSnapshot } from '../snapshot/index.js';
 import type {
   AssayConfig,
   ReplayCheckResult,
@@ -36,25 +36,6 @@ function toolError(error: string) {
     isError: true,
     content: [{ type: 'text' as const, text: JSON.stringify({ error }) }],
   };
-}
-
-function isSignedSnapshotShape(value: unknown): value is SignedSnapshot {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.id === 'string' &&
-    typeof obj.sig === 'string' &&
-    typeof obj.signer === 'string' &&
-    typeof obj.digest === 'string' &&
-    obj.oracle !== null &&
-    typeof obj.oracle === 'object' &&
-    obj.pool !== null &&
-    typeof obj.pool === 'object' &&
-    obj.gapBps !== null &&
-    typeof obj.gapBps === 'object'
-  );
 }
 
 async function normalizeMcpRequest(request: Request): Promise<Request> {
@@ -177,17 +158,7 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
 
       const preview = await deps.getPreviewSnapshot();
       if (!preview) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: 'No preview snapshot available yet to evaluate trade check.',
-              }),
-            },
-          ],
-        };
+        return toolError('No preview snapshot available yet to evaluate trade check.');
       }
 
       const result = evaluateTradeCheck(
@@ -249,62 +220,27 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
     async ({ snapshot, snapshotId, expectedSigner, ensName }) => {
       let targetSnapshot: SignedSnapshot | null = null;
       if (snapshot !== undefined) {
-        if (!isSignedSnapshotShape(snapshot)) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error:
-                    'Invalid snapshot payload: expected signed snapshot object with id, oracle, pool, gapBps, sig, signer, and digest.',
-                }),
-              },
-            ],
-          };
+        const validated = validateSignedSnapshot(snapshot, 'Invalid snapshot payload:');
+        if (!validated.ok) {
+          return toolError(validated.error);
         }
-        targetSnapshot = snapshot;
+        targetSnapshot = validated.snapshot;
       } else if (typeof snapshotId === 'string' && snapshotId.trim() !== '') {
         if (!deps.getSnapshotById) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: 'Stored snapshot lookup by snapshotId is unavailable on this MCP handler.',
-                }),
-              },
-            ],
-          };
+          return toolError(
+            'Stored snapshot lookup by snapshotId is unavailable on this MCP handler.',
+          );
         }
         const lookedUp = deps.getSnapshotById(snapshotId.trim());
-        if (!lookedUp || !isSignedSnapshotShape(lookedUp)) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: `Snapshot "${snapshotId.trim()}" not found.`,
-                }),
-              },
-            ],
-          };
+        const validated = lookedUp
+          ? validateSignedSnapshot(lookedUp, 'Invalid stored snapshot:')
+          : null;
+        if (!validated?.ok) {
+          return toolError(`Snapshot "${snapshotId.trim()}" not found.`);
         }
-        targetSnapshot = lookedUp;
+        targetSnapshot = validated.snapshot;
       } else {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: 'Provide either a signed snapshot object or a non-empty snapshotId.',
-              }),
-            },
-          ],
-        };
+        return toolError('Provide either a signed snapshot object or a non-empty snapshotId.');
       }
 
       let normalizedExpected: Address | null = null;
@@ -312,33 +248,15 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
 
       if (expectedSigner !== undefined) {
         if (!EVM_ADDRESS_REGEX.test(expectedSigner.trim())) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: `expectedSigner must be a valid 0x EVM address, got "${expectedSigner}"`,
-                }),
-              },
-            ],
-          };
+          return toolError(
+            `expectedSigner must be a valid 0x EVM address, got "${expectedSigner}"`,
+          );
         }
         normalizedExpected = expectedSigner.trim() as Address;
       }
       if (ensName !== undefined) {
         if (!deps.resolveEnsSigner) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: 'ENS signer resolution is unavailable on this MCP handler.',
-                }),
-              },
-            ],
-          };
+          return toolError('ENS signer resolution is unavailable on this MCP handler.');
         }
         const ensRes = await deps.resolveEnsSigner(ensName);
         if (!ensRes.resolved || !ensRes.signerAddress) {

@@ -19,6 +19,7 @@ export interface SolidityStandardJsonInput {
   language: 'Solidity';
   sources: Record<string, { content: string }>;
   settings: {
+    remappings?: string[];
     evmVersion: 'prague';
     optimizer: {
       enabled: true;
@@ -302,6 +303,62 @@ function normalizeCompilerVersion(rawVersion: string): string {
   return trimmed.replace(/^v(?=\d)/i, '');
 }
 
+function readFoundryRemappings(rootDir: string): string[] {
+  const collected: string[] = [];
+
+  const tomlPath = resolve(rootDir, 'foundry.toml');
+  if (existsSync(tomlPath)) {
+    const content = readFileSync(tomlPath, 'utf8');
+    let inDefaultSection = true;
+    let inRemappingsArray = false;
+    let arrayBuffer = '';
+
+    for (const rawLine of content.split(/\r?\n/)) {
+      const stripped = rawLine.replace(/#.*$/, '').trim();
+      if (!stripped) continue;
+
+      if (!inRemappingsArray && stripped.startsWith('[') && stripped.endsWith(']')) {
+        inDefaultSection = stripped === '[profile.default]';
+        continue;
+      }
+      if (!inDefaultSection) continue;
+
+      if (!inRemappingsArray) {
+        const match = /^remappings\s*=\s*\[(.*)$/.exec(stripped);
+        if (!match) continue;
+        inRemappingsArray = true;
+        arrayBuffer = match[1] ?? '';
+      } else {
+        arrayBuffer += ` ${stripped}`;
+      }
+
+      const closeIdx = arrayBuffer.indexOf(']');
+      if (closeIdx >= 0) {
+        const inner = arrayBuffer.slice(0, closeIdx);
+        for (const itemMatch of inner.matchAll(/(["'])([^"']+)\1/g)) {
+          const item = itemMatch[2]?.trim();
+          if (item) collected.push(item);
+        }
+        inRemappingsArray = false;
+        arrayBuffer = '';
+      }
+    }
+  }
+
+  const txtPath = resolve(rootDir, 'remappings.txt');
+  if (existsSync(txtPath)) {
+    const content = readFileSync(txtPath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line && !line.startsWith('#')) {
+        collected.push(line);
+      }
+    }
+  }
+
+  return Array.from(new Set(collected)).sort();
+}
+
 /** Builds Solidity Standard JSON Input and the Sourcify APIv2 `/v2/verify/:chainId/:address` payload. */
 export function buildHashScanVerificationPayload(
   opts: BuildHashScanVerificationOptions,
@@ -331,11 +388,15 @@ export function buildHashScanVerificationPayload(
     throw new Error(`No Solidity sources collected from ${entryFile}`);
   }
 
+  const { rootDir } = resolveProjectDirs(resolve(entryFile), opts.rootDir);
+  const remappings = readFoundryRemappings(rootDir);
+
   const contractIdentifier = `${entrySourceKey}:${contractName}`;
   const stdJsonInput: SolidityStandardJsonInput = {
     language: 'Solidity',
     sources,
     settings: {
+      ...(remappings.length > 0 ? { remappings } : {}),
       evmVersion: 'prague',
       optimizer: {
         enabled: true,

@@ -43,3 +43,9 @@ export {
   type BuildSnapshotOptions,
   type ReplaySnapshotOptions,
 } from './engine.js';
+
+export {
+  assertValidSignedSnapshot,
+  isValidSignedSnapshot,
+  validateSignedSnapshot,
+} from './validate.js';

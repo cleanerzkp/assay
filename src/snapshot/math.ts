@@ -18,6 +18,7 @@ const SPOT_PRICE_SCALE = 1_000_000_000_000n; // 1e12
 const SPOT_SELL_DIVISOR = 1_000_000_000_000_000_000n; // 1e18 (1e12 price * 1e2 dec diff * 1e4 bps)
 const SPOT_BUY_NUMERATOR_SCALE = 10_000_000_000n; // 1e10 (1e12 price * 1e2 dec diff / 1e4 bps)
 const FUTURE_TIMESTAMP_SKEW_SEC = 60;
+const MIN_TRADE_USD = 0.5; // Matches AssayGuard.MIN_TRADE_USD (5e7 = $0.50)
 
 export interface OraclePriceResult {
   priceRaw8: bigint;
@@ -281,9 +282,19 @@ export function evaluateVerdict(input: EvaluateVerdictInput): VerdictResult {
     return { status: 'halt', reason: 'TWAP_UNAVAILABLE' };
   }
 
+  const thirdMissingWhenExpected = thirdExpected && third === null;
+  const thirdStale =
+    third !== null &&
+    (!Number.isFinite(third.time) ||
+      third.time <= 0 ||
+      third.time > nowSec + FUTURE_TIMESTAMP_SKEW_SEC ||
+      nowSec - third.time > thresholds.thirdStaleMaxAgeSec);
+
   const availableGaps: number[] = [gapBps.oraclePool];
-  if (gapBps.oracleThird !== null) availableGaps.push(gapBps.oracleThird);
-  if (gapBps.poolThird !== null) availableGaps.push(gapBps.poolThird);
+  if (third !== null && !thirdStale) {
+    if (gapBps.oracleThird !== null) availableGaps.push(gapBps.oracleThird);
+    if (gapBps.poolThird !== null) availableGaps.push(gapBps.poolThird);
+  }
   const worstGap = Math.max(...availableGaps);
 
   if (worstGap >= thresholds.haltGapBps) {
@@ -302,14 +313,6 @@ export function evaluateVerdict(input: EvaluateVerdictInput): VerdictResult {
   if (worstGap >= thresholds.warnGapBps) {
     return { status: 'warn', reason: 'GAP_WARN' };
   }
-
-  const thirdMissingWhenExpected = thirdExpected && third === null;
-  const thirdStale =
-    third !== null &&
-    (!Number.isFinite(third.time) ||
-      third.time <= 0 ||
-      third.time > nowSec + FUTURE_TIMESTAMP_SKEW_SEC ||
-      nowSec - third.time > thresholds.thirdStaleMaxAgeSec);
 
   if (thirdMissingWhenExpected || thirdStale) {
     return { status: 'warn', reason: 'THIRD_STALE' };
@@ -377,6 +380,8 @@ export function evaluateTradeCheck(
     blockReason = `Snapshot halted (${snapshot.reason})`;
   } else if (snapshot.gapBps.oraclePool > config.guardMaxGapBps) {
     blockReason = `Oracle-pool gap ${snapshot.gapBps.oraclePool} bps exceeds guard limit ${config.guardMaxGapBps} bps (GapTooWide)`;
+  } else if (tradeValueUsd < MIN_TRADE_USD) {
+    blockReason = `Trade value $${tradeValueUsd.toFixed(2)} is below minimum $${MIN_TRADE_USD.toFixed(2)} (DustTrade)`;
   } else if (tradeValueUsd > config.maxTradeUsd) {
     blockReason = `Trade value $${tradeValueUsd.toFixed(2)} exceeds maxTradeUsd $${config.maxTradeUsd.toFixed(2)} (SizeLimit)`;
   }
@@ -385,6 +390,7 @@ export function evaluateTradeCheck(
     blockReason === null &&
     snapshot.status !== 'halt' &&
     snapshot.gapBps.oraclePool <= config.guardMaxGapBps &&
+    tradeValueUsd >= MIN_TRADE_USD &&
     tradeValueUsd <= config.maxTradeUsd &&
     validAmount &&
     amountInRaw > 0n;

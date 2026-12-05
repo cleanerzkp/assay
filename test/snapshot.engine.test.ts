@@ -425,6 +425,54 @@ describe('snapshot engine, EIP-712 signing, and historical replay', () => {
     });
     expect(boundHit.status).toBe('halt');
     expect(boundHit.reason).toBe('BOUND_HIT');
+
+    // Incomplete Chainlink round (answeredInRound < roundId) fails closed with STALE_ORACLE
+    const incompleteMirror: IMirrorNodeClient = {
+      ...createMockMirror(makeDefaultState()).mirror,
+      ethCall: vi.fn(async (to: Address, data: Hex, blockNumber?: number) => {
+        if (
+          to.toLowerCase() === NET.chainlinkHbarUsd.toLowerCase() &&
+          data.slice(0, 10).toLowerCase() === SEL_LATEST_ROUND
+        ) {
+          return encodeFunctionResult({
+            abi: CHAINLINK_ABI,
+            functionName: 'latestRoundData',
+            result: [10n, 5_081_700n, BigInt(NOW - 60), BigInt(NOW - 60), 9n],
+          });
+        }
+        return createMockMirror(makeDefaultState()).mirror.ethCall(to, data, blockNumber);
+      }),
+    };
+    const incompleteRound = await buildSnapshot({
+      config,
+      mirror: incompleteMirror,
+      nextId: 'assay-000007',
+      nowSec: NOW,
+      privateKey: REFEREE_KEY,
+    });
+    expect(incompleteRound.status).toBe('halt');
+    expect(incompleteRound.reason).toBe('STALE_ORACLE');
+
+    // Testnet config never routes pool/USDT reads to mainnet pool 0.0.3964804 or mainnet USDT feed
+    const testnetCalls: Address[] = [];
+    const testnetMirror: IMirrorNodeClient = {
+      getLatestBlockNumber: async () => SAMPLE_BLOCK,
+      dryRunContractCall: async () => ({ ok: true, result: '0x' }),
+      ethCall: vi.fn(async (to: Address) => {
+        testnetCalls.push(to);
+        throw new Error('stub');
+      }),
+    };
+    await buildSnapshot({
+      config: loadConfig({ HEDERA_NETWORK: 'testnet' }),
+      mirror: testnetMirror,
+      nextId: 'assay-000008',
+      nowSec: NOW,
+      privateKey: REFEREE_KEY,
+    });
+    const calledLower = testnetCalls.map((a) => a.toLowerCase());
+    expect(calledLower).not.toContain(NET.poolEvm.toLowerCase());
+    expect(calledLower).not.toContain(NET.chainlinkUsdtUsd.toLowerCase());
   });
 });
 

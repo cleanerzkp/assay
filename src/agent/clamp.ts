@@ -141,7 +141,6 @@ export function clampDecision(
     cooldownSec > 0 &&
     portfolio.lastTradeAtSec != null &&
     Number.isFinite(portfolio.lastTradeAtSec) &&
-    effectiveNow >= portfolio.lastTradeAtSec &&
     effectiveNow - portfolio.lastTradeAtSec < cooldownSec
   ) {
     return makeHoldResult(decision, true, ['TRADE_COOLDOWN'], false, 'TRADE_COOLDOWN');

@@ -478,6 +478,54 @@ describe('snapshot math', () => {
         }),
       ).toEqual({ status: 'warn', reason: 'THIRD_STALE' });
     });
+
+    it('warns THIRD_STALE instead of GAP_HALT when stale or zero-timestamp optional Supra diverges while primary sources agree', () => {
+      for (const badThirdTime of [NOW - 7200, 0]) {
+        expect(
+          evaluateVerdict({
+            nowSec: NOW,
+            hbarUsd: makeFeed(),
+            usdcUsd: makeUsdcFeed(),
+            twapAvailable: true,
+            gapBps: { oraclePool: 5, oracleThird: 300, poolThird: 298 },
+            oracleSpotGapBps: 5,
+            third: makeThird({ time: badThirdTime }),
+            thirdExpected: true,
+            thresholds: DEFAULT_THRESHOLDS,
+          }),
+        ).toEqual({ status: 'warn', reason: 'THIRD_STALE' });
+      }
+
+      // Fresh Supra diverging >= 250 bps still triggers GAP_HALT
+      expect(
+        evaluateVerdict({
+          nowSec: NOW,
+          hbarUsd: makeFeed(),
+          usdcUsd: makeUsdcFeed(),
+          twapAvailable: true,
+          gapBps: { oraclePool: 5, oracleThird: 300, poolThird: 298 },
+          oracleSpotGapBps: 5,
+          third: makeThird({ time: NOW - 30 }),
+          thirdExpected: true,
+          thresholds: DEFAULT_THRESHOLDS,
+        }),
+      ).toEqual({ status: 'halt', reason: 'GAP_HALT' });
+
+      // Primary oracle-pool >= 250 bps still halts even if optional Supra is stale
+      expect(
+        evaluateVerdict({
+          nowSec: NOW,
+          hbarUsd: makeFeed(),
+          usdcUsd: makeUsdcFeed(),
+          twapAvailable: true,
+          gapBps: { oraclePool: 260, oracleThird: 300, poolThird: 40 },
+          oracleSpotGapBps: 260,
+          third: makeThird({ time: NOW - 7200 }),
+          thirdExpected: true,
+          thresholds: DEFAULT_THRESHOLDS,
+        }),
+      ).toEqual({ status: 'halt', reason: 'GAP_HALT' });
+    });
   });
 
   describe('evaluateTradeCheck', () => {
@@ -530,6 +578,23 @@ describe('snapshot math', () => {
       );
       expect(halted.wouldGuardPass).toBe(false);
       expect(halted.blockReason).toContain('STALE_ORACLE');
+
+      // Below $0.50 minimum trade size matches AssayGuard.sol DustTrade() revert
+      const dustSell = evaluateTradeCheck(
+        makeSnapshot(),
+        { sellHbar: true, amountIn: 1 },
+        guardCfg,
+      );
+      expect(dustSell.wouldGuardPass).toBe(false);
+      expect(dustSell.blockReason).toContain('DustTrade');
+
+      const dustBuy = evaluateTradeCheck(
+        makeSnapshot(),
+        { sellHbar: false, amountIn: 0.1 },
+        guardCfg,
+      );
+      expect(dustBuy.wouldGuardPass).toBe(false);
+      expect(dustBuy.blockReason).toContain('DustTrade');
     });
   });
 });

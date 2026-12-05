@@ -14,6 +14,7 @@ import {
   buildSnapshot,
   evaluateTradeCheck,
   replaySnapshot,
+  validateSignedSnapshot,
   verifySnapshotSignature,
 } from './snapshot/index.js';
 import type {
@@ -64,25 +65,6 @@ export interface AssayServerDeps {
   ) => Promise<ReplayCheckResult>;
   resolveEnsFn?: (name: string) => Promise<EnsResolution>;
   renderPageFn?: (opts: LivePageRenderOptions) => string;
-}
-
-function isSignedSnapshotShape(value: unknown): value is SignedSnapshot {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.id === 'string' &&
-    typeof obj.sig === 'string' &&
-    typeof obj.signer === 'string' &&
-    typeof obj.digest === 'string' &&
-    obj.oracle !== null &&
-    typeof obj.oracle === 'object' &&
-    obj.pool !== null &&
-    typeof obj.pool === 'object' &&
-    obj.gapBps !== null &&
-    typeof obj.gapBps === 'object'
-  );
 }
 
 function parseBooleanQuery(raw: string | undefined, defaultValue: boolean): boolean | null {
@@ -258,6 +240,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     expectedSignerRaw: string | undefined,
     ensNameRaw: string | undefined,
   ): Promise<{ signer: Address | null; error?: string }> {
+    let normalizedExpected: Address | null = null;
     if (expectedSignerRaw && expectedSignerRaw.trim() !== '') {
       const trimmed = expectedSignerRaw.trim();
       if (!EVM_ADDRESS_REGEX.test(trimmed)) {
@@ -266,13 +249,29 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
           error: `expectedSigner must be a valid 0x EVM address, got "${trimmed}"`,
         };
       }
-      return { signer: trimmed as Address };
+      normalizedExpected = trimmed as Address;
     }
     if (ensNameRaw && ensNameRaw.trim() !== '') {
-      const ens = await resolveEns(ensNameRaw.trim());
-      return { signer: ens.signerAddress };
+      const trimmedEns = ensNameRaw.trim();
+      const ens = await resolveEns(trimmedEns);
+      if (!ens.resolved || !ens.signerAddress) {
+        return {
+          signer: null,
+          error: `Could not resolve expected signer address from ENS name "${trimmedEns}"`,
+        };
+      }
+      if (
+        normalizedExpected &&
+        normalizedExpected.toLowerCase() !== ens.signerAddress.toLowerCase()
+      ) {
+        return {
+          signer: null,
+          error: `expectedSigner does not match the signer for ENS name "${trimmedEns}".`,
+        };
+      }
+      normalizedExpected = ens.signerAddress;
     }
-    return { signer: null };
+    return { signer: normalizedExpected };
   }
 
   const app = new Hono();
@@ -524,14 +523,9 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
 
     const obj = body as Record<string, unknown>;
     const candidateSnapshot = 'snapshot' in obj ? obj.snapshot : obj;
-    if (!isSignedSnapshotShape(candidateSnapshot)) {
-      return c.json(
-        {
-          error:
-            'Invalid snapshot JSON: expected signed snapshot with id, oracle, pool, gapBps, sig, signer, and digest',
-        },
-        400,
-      );
+    const validated = validateSignedSnapshot(candidateSnapshot, 'Invalid snapshot JSON:');
+    if (!validated.ok) {
+      return c.json({ error: validated.error }, 400);
     }
 
     const bodyExpectedSigner =
@@ -545,7 +539,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       return c.json({ error: expected.error }, 400);
     }
 
-    const result = await verifyAndReplay(candidateSnapshot, expected.signer);
+    const result = await verifyAndReplay(validated.snapshot, expected.signer);
     return c.json(result, 200);
   });
 
@@ -559,9 +553,47 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       );
     }
 
-    const rawAmount = c.req.query('amountIn') ?? c.req.query('amountHbar');
-    const amountIn = rawAmount !== undefined ? Number(rawAmount) : Number.NaN;
-    if (!Number.isFinite(amountIn) || amountIn <= 0) {
+    const rawAmountIn = c.req.query('amountIn');
+    const rawAmountHbar = c.req.query('amountHbar');
+    if (rawAmountHbar !== undefined && !sellHbar) {
+      return c.json(
+        { error: 'amountHbar is only valid when selling HBAR. Use amountIn for USDC.' },
+        400,
+      );
+    }
+
+    const parsedAmountIn =
+      rawAmountIn !== undefined && rawAmountIn.trim() !== '' ? Number(rawAmountIn) : undefined;
+    const parsedAmountHbar =
+      rawAmountHbar !== undefined && rawAmountHbar.trim() !== ''
+        ? Number(rawAmountHbar)
+        : undefined;
+
+    if (rawAmountIn !== undefined && (parsedAmountIn === undefined || !Number.isFinite(parsedAmountIn) || parsedAmountIn <= 0)) {
+      return c.json(
+        { error: 'Invalid amountIn query parameter; expected a positive finite number' },
+        400,
+      );
+    }
+    if (rawAmountHbar !== undefined && (parsedAmountHbar === undefined || !Number.isFinite(parsedAmountHbar) || parsedAmountHbar <= 0)) {
+      return c.json(
+        { error: 'Invalid amountHbar query parameter; expected a positive finite number' },
+        400,
+      );
+    }
+    if (
+      parsedAmountIn !== undefined &&
+      parsedAmountHbar !== undefined &&
+      parsedAmountIn !== parsedAmountHbar
+    ) {
+      return c.json(
+        { error: 'amountIn and amountHbar must match when both are supplied.' },
+        400,
+      );
+    }
+
+    const amountIn = parsedAmountIn ?? parsedAmountHbar;
+    if (amountIn === undefined) {
       return c.json(
         {
           error:

@@ -335,6 +335,338 @@ describe('Friday Adversarial Security Audit Regressions', () => {
     expect(bought.amountUsd).toBe(0.02);
   });
 
+  // High #1: multi-option accepts[] spend-cap bypass & intentional higher cap
+  it('H-x402: enforces spend cap on multi-option accepts[], logs signed amount, and supports custom >$1 cap', async () => {
+    store = createAssayStore(':memory:');
+
+    const makeMultiOptionFetch = (
+      accepts: Array<Record<string, unknown>>,
+    ): {
+      fetchFn: typeof fetch;
+      signedPayments: Array<Record<string, unknown>>;
+    } => {
+      const challenge = Buffer.from(
+        JSON.stringify({ x402Version: 2, accepts }),
+        'utf8',
+      ).toString('base64');
+      const signedPayments: Array<Record<string, unknown>> = [];
+      const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(
+          input instanceof Request ? input.headers : init?.headers,
+        );
+        if (init?.headers) {
+          new Headers(init.headers).forEach((v, k) => headers.set(k, v));
+        }
+        const paymentSig =
+          headers.get('PAYMENT-SIGNATURE') ?? headers.get('X-PAYMENT');
+        if (!paymentSig) {
+          return new Response('Payment Required', {
+            status: 402,
+            headers: { 'PAYMENT-REQUIRED': challenge },
+          });
+        }
+        const decoded = JSON.parse(
+          Buffer.from(paymentSig, 'base64').toString('utf8'),
+        ) as Record<string, unknown>;
+        signedPayments.push(decoded);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'PAYMENT-RESPONSE': Buffer.from(
+              JSON.stringify({ transaction: '0.0.500001@1765000100.000', amountUsd: 0.0001 }),
+              'utf8',
+            ).toString('base64'),
+          },
+        });
+      });
+      return { fetchFn: fetchFn as unknown as typeof fetch, signedPayments };
+    };
+
+    // 1. Over-cap option listed FIRST ($1.00), decoy under-cap option listed SECOND ($0.01)
+    const mixed = makeMultiOptionFetch([
+      {
+        scheme: 'exact',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        amount: '1000000', // $1.00 — ABOVE $0.05 cap!
+        payTo: '0.0.999999',
+        maxTimeoutSeconds: 60,
+        extra: { feePayer: '0.0.10571514' },
+      },
+      {
+        scheme: 'exact',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        amount: '10000', // $0.01 — under $0.05 cap
+        payTo: '0.0.999999',
+        maxTimeoutSeconds: 60,
+        extra: { feePayer: '0.0.10571514' },
+      },
+    ]);
+    const cappedFetch = createHederaX402Fetch({
+      accountId: '0.0.500001',
+      privateKey: TEST_REFEREE_KEY,
+      network: 'mainnet',
+      baseFetch: mixed.fetchFn,
+      maxAmountUsdcRaw: 50_000n,
+    });
+    const boughtMixed = await buyExternalX402Input({
+      url: 'https://peer-agent.example/v1/mixed',
+      fetchWithPayment: cappedFetch,
+      store,
+      payeeLabel: 'peer-agent',
+    });
+    expect(mixed.signedPayments).toHaveLength(1);
+    const signedAccepted = mixed.signedPayments[0]?.accepted as { amount?: string } | undefined;
+    expect(signedAccepted?.amount).toBe('10000');
+    expect(boughtMixed.amountUsd).toBe(0.01);
+
+    // 2. Two compliant options [20000, 10000]: logged amountUsd must match actually signed option
+    const twoCompliant = makeMultiOptionFetch([
+      {
+        scheme: 'exact',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        amount: '20000',
+        payTo: '0.0.999999',
+        maxTimeoutSeconds: 60,
+        extra: { feePayer: '0.0.10571514' },
+      },
+      {
+        scheme: 'exact',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        amount: '10000',
+        payTo: '0.0.999999',
+        maxTimeoutSeconds: 60,
+        extra: { feePayer: '0.0.10571514' },
+      },
+    ]);
+    const compliantFetch = createHederaX402Fetch({
+      accountId: '0.0.500001',
+      privateKey: TEST_REFEREE_KEY,
+      network: 'mainnet',
+      baseFetch: twoCompliant.fetchFn,
+      maxAmountUsdcRaw: 50_000n,
+    });
+    const boughtCompliant = await buyExternalX402Input({
+      url: 'https://peer-agent.example/v1/compliant',
+      fetchWithPayment: compliantFetch,
+      store,
+      payeeLabel: 'peer-agent',
+    });
+    const signedCompliantAmt = (
+      twoCompliant.signedPayments[0]?.accepted as { amount?: string } | undefined
+    )?.amount;
+    expect(signedCompliantAmt).toBe('20000');
+    expect(boughtCompliant.amountUsd).toBe(0.02);
+
+    // 3. Explicit higher cap ($2.00) allows $1.50 payment despite @x402/core $1.00 default
+    const higherCap = makeMultiOptionFetch([
+      {
+        scheme: 'exact',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        amount: '1500000', // $1.50
+        payTo: '0.0.999999',
+        maxTimeoutSeconds: 60,
+        extra: { feePayer: '0.0.10571514' },
+      },
+    ]);
+    const higherCapFetch = createHederaX402Fetch({
+      accountId: '0.0.500001',
+      privateKey: TEST_REFEREE_KEY,
+      network: 'mainnet',
+      baseFetch: higherCap.fetchFn,
+      maxAmountUsdcRaw: 2_000_000n,
+    });
+    const boughtHigher = await buyExternalX402Input({
+      url: 'https://peer-agent.example/v1/higher',
+      fetchWithPayment: higherCapFetch,
+      store,
+      payeeLabel: 'peer-agent',
+    });
+    expect(boughtHigher.amountUsd).toBe(1.5);
+  });
+
+  // High #2 + Medium #6: fail-closed ENS signer checks & strict snapshot validation on /v1/verify & /mcp
+  it('H-verify: fails closed on unresolved/conflicting ensName and rejects malformed snapshots before RPCs', async () => {
+    store = createAssayStore(':memory:');
+    const snap = await makeSignedSnapshot({ id: 'assay-000301', ts: NOW - 10 });
+    store.saveSnapshot(snap);
+
+    const ethCallSpy = vi.fn(async () => '0x' as Hex);
+    const replaySpy = vi.fn(async () => ({
+      snapshotId: snap.id,
+      block: snap.pool.block,
+      signatureValid: true,
+      recoveredSigner: snap.signer,
+      expectedSigner: snap.signer,
+      signerMatchesExpected: true,
+      replayedOraclePriceUsdc: snap.oracle.priceUsdc,
+      replayedTwapPriceUsdc: snap.pool.twap,
+      replayedGapOraclePoolBps: snap.gapBps.oraclePool,
+      signedGapOraclePoolBps: snap.gapBps.oraclePool,
+      gapDeltaBps: 0,
+      verified: true,
+      errors: [],
+    }));
+
+    const baseEns = {
+      chain: 'sepolia' as const,
+      universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe' as Address,
+      hederaAccountEvm: null,
+      agentContext: null,
+      endpointWeb: null,
+      endpointMcp: null,
+      agentRegistration: null,
+      paymentPreference: null,
+      hcsTopic: null,
+      agentStatus: null,
+      fleet: {
+        referee: { name: 'referee.assay.eth', ethAddress: null, hederaAddress: null, status: null, endpointWeb: null },
+        trader: { name: 'trader.assay.eth', ethAddress: null, hederaAddress: null, status: null, endpointWeb: null },
+      },
+      errors: [],
+    };
+
+    const app = createAssayApp({
+      config: loadConfig({ HEDERA_NETWORK: 'mainnet', REFEREE_PRIVATE_KEY: TEST_REFEREE_KEY }),
+      store,
+      mirror: {
+        ethCall: ethCallSpy,
+        getLatestBlockNumber: vi.fn(async () => 80_000_000),
+        dryRunContractCall: vi.fn(async () => ({ ok: true, result: '0x' as Hex })),
+      },
+      replaySnapshotFn: replaySpy,
+      resolveEnsFn: vi.fn(async (name: string) =>
+        name === 'assay.eth'
+          ? { ...baseEns, name, resolved: true, signerAddress: snap.signer }
+          : { ...baseEns, name, resolved: false, signerAddress: null },
+      ),
+      renderPageFn: () => '<html></html>',
+    });
+
+    // 1. Unresolved ENS name on POST /v1/verify and GET /v1/verify/:id?sigOnly=true must fail closed with 400
+    const postMissingEns = await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ snapshot: snap, ensName: 'missing.eth' }),
+    });
+    expect(postMissingEns.status).toBe(400);
+
+    const getMissingEns = await app.request(`/v1/verify/${snap.id}?ensName=missing.eth&sigOnly=true`);
+    expect(getMissingEns.status).toBe(400);
+
+    // 2. Conflicting expectedSigner + ensName must fail closed with 400
+    const postConflict = await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        snapshot: snap,
+        expectedSigner: '0x0000000000000000000000000000000000000001',
+        ensName: 'assay.eth',
+      }),
+    });
+    expect(postConflict.status).toBe(400);
+
+    const getConflict = await app.request(
+      `/v1/verify/${snap.id}?expectedSigner=0x0000000000000000000000000000000000000001&ensName=assay.eth`,
+    );
+    expect(getConflict.status).toBe(400);
+    expect(replaySpy).not.toHaveBeenCalled();
+
+    // 3. Matching expectedSigner + ensName (case-insensitive) passes
+    const postMatched = await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        snapshot: snap,
+        expectedSigner: snap.signer.toLowerCase(),
+        ensName: 'assay.eth',
+      }),
+    });
+    expect(postMatched.status).toBe(200);
+    expect(replaySpy).toHaveBeenCalledTimes(1);
+
+    // 4. Malformed snapshot payload rejected BEFORE invoking replay/Mirror RPCs (HTTP 400 + MCP toolError)
+    const malformed = {
+      id: 'x',
+      sig: '0x00',
+      signer: '0x00',
+      digest: '0x00',
+      oracle: {},
+      pool: { id: '0.0.3964804', block: 80_000_000, windowSec: 1800 },
+      gapBps: {},
+    };
+    const badPost = await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ snapshot: malformed }),
+    });
+    expect(badPost.status).toBe(400);
+    expect(replaySpy).toHaveBeenCalledTimes(1);
+
+    const badMcp = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: { name: 'verify_snapshot', arguments: { snapshot: malformed } },
+      }),
+    });
+    expect(badMcp.status).toBe(200);
+    const badMcpRpc = (await badMcp.json()) as { result: { isError?: boolean } };
+    expect(badMcpRpc.result.isError).toBe(true);
+    expect(replaySpy).toHaveBeenCalledTimes(1);
+
+    // 5. Direct replaySnapshot call with malformed nested oracle does not throw TypeError
+    const directMalformed = await replaySnapshot(malformed as unknown as SignedSnapshot, {
+      config: loadConfig({ HEDERA_NETWORK: 'mainnet' }),
+      mirror: {
+        ethCall: ethCallSpy,
+        getLatestBlockNumber: vi.fn(async () => 80_000_000),
+        dryRunContractCall: vi.fn(async () => ({ ok: true, result: '0x' as Hex })),
+      },
+    });
+    expect(directMalformed.verified).toBe(false);
+    expect(directMalformed.errors.length).toBeGreaterThan(0);
+    expect(ethCallSpy).not.toHaveBeenCalled();
+  });
+
+  // Medium #4: /supported must never fail over to fallback facilitator (feePayer mismatch with primary /settle)
+  it('M-x402: never fails over /supported or getFeePayer to fallback facilitator', async () => {
+    const mockFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://api.blocky402.com')) {
+        return new Response(JSON.stringify({ error: 'service unavailable' }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          kinds: [{ scheme: 'exact', network: 'hedera:mainnet', extra: { feePayer: '0.0.888888' } }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = createX402FacilitatorClient(
+      'https://api.blocky402.com',
+      'https://launa.fallback',
+      mockFetch as unknown as typeof fetch,
+    );
+
+    expect(await client.getFeePayer('hedera:mainnet')).toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    await expect(client.getSupported()).rejects.toThrow(/503/);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    for (const [calledUrl] of mockFetch.mock.calls) {
+      expect(String(calledUrl)).toBe('https://api.blocky402.com/supported');
+    }
+  });
+
   // H1: production startup refuses ephemeral signer
   it('H1: refuses to boot in production without REFEREE_PRIVATE_KEY', () => {
     expect(() => resolveRefereePrivateKey(null, 'production')).toThrow(/REFEREE_PRIVATE_KEY/);

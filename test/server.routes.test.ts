@@ -542,6 +542,25 @@ describe('Assay HTTP server, x402 paid route, and MCP endpoints', () => {
     const badCheckRes = await app.request('/v1/check-trade?sellHbar=true&amountIn=-5');
     expect(badCheckRes.status).toBe(400);
 
+    // /v1/check-trade enforces amountHbar unit & mismatch rules matching MCP check_trade
+    const badBuyHbar = await app.request('/v1/check-trade?sellHbar=false&amountHbar=100');
+    expect(badBuyHbar.status).toBe(400);
+    expect(await badBuyHbar.text()).toContain('amountHbar');
+
+    const mismatchedAmounts = await app.request(
+      '/v1/check-trade?sellHbar=true&amountIn=100&amountHbar=50',
+    );
+    expect(mismatchedAmounts.status).toBe(400);
+    expect(await mismatchedAmounts.text()).toContain('amountHbar');
+
+    const matchingBoth = await app.request(
+      '/v1/check-trade?sellHbar=true&amountIn=100&amountHbar=100',
+    );
+    expect(matchingBoth.status).toBe(200);
+
+    const aliasOnly = await app.request('/v1/check-trade?sellHbar=true&amountHbar=100');
+    expect(aliasOnly.status).toBe(200);
+
     // /v1/verify/:id and POST /v1/verify
     const verifyGetRes = await app.request(`/v1/verify/${previewSnap.id}`);
     expect(verifyGetRes.status).toBe(200);

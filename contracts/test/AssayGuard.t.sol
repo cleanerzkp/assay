@@ -886,4 +886,48 @@ contract AssayGuardTest is TestBase {
         vm.expectRevert(IAssayGuard.DustTrade.selector);
         guard.execute(_validBuyTrade(490_000)); // $0.49 USDC < $0.50 MIN_TRADE_USD
     }
+
+    function test_execute_enforcesMaxVolumeEntriesCapAndSameTimestampCoalescing() public {
+        // Raise daily USD cap above 256 * $1 so MAX_VOLUME_ENTRIES (256) is the binding limit.
+        vm.prank(OWNER);
+        guard.setLimits(10e8, 500e8, MAX_GAP_BPS, FLOOR_BPS);
+
+        // Two trades at the exact same timestamp coalesce into 1 VolumeEntry while summing USD volume.
+        vm.prank(OPERATOR);
+        guard.execute(_validBuyTrade(1e6));
+        vm.prank(OPERATOR);
+        guard.execute(_validBuyTrade(2e6));
+        assertEq(guard.activeVolumeEntryCount(), 1, "same-timestamp trades must coalesce");
+        assertEq(guard.rolling24hVolumeUsd(), 3e8, "coalesced entry must sum both trades");
+
+        // Fill remaining 255 distinct timestamps to hit MAX_VOLUME_ENTRIES = 256.
+        for (uint256 i = 1; i < 256; ++i) {
+            vm.warp(START_TS + i);
+            vm.prank(OPERATOR);
+            guard.execute(_validBuyTrade(1e6));
+        }
+        assertEq(guard.activeVolumeEntryCount(), 256, "should reach MAX_VOLUME_ENTRIES");
+        assertEq(guard.rolling24hVolumeUsd(), 258e8, "rolling volume should equal $258");
+
+        // Coalescing onto the 256th timestamp is still allowed while USD volume < maxDailyUsd.
+        vm.prank(OPERATOR);
+        guard.execute(_validBuyTrade(1e6));
+        assertEq(guard.activeVolumeEntryCount(), 256, "coalescing must not exceed 256 entries");
+        assertEq(guard.rolling24hVolumeUsd(), 259e8, "coalesced 256th entry should add $1");
+
+        // A 257th distinct timestamp must revert DailyLimit() even though $259 < $500 maxDailyUsd.
+        vm.warp(START_TS + 256);
+        vm.prank(OPERATOR);
+        vm.expectRevert(IAssayGuard.DailyLimit.selector);
+        guard.execute(_validBuyTrade(1e6));
+
+        // Once the first entry expires at START_TS + 86_400, pruning frees a slot for a new timestamp.
+        vm.warp(START_TS + 86_400);
+        hbarFeed.setPriceNow(INITIAL_HBAR_USD);
+        usdcFeed.setPriceNow(INITIAL_USDC_USD);
+        vm.prank(OPERATOR);
+        guard.execute(_validBuyTrade(1e6));
+        assertEq(guard.activeVolumeEntryCount(), 256, "expired entry pruned and replaced");
+        assertEq(guard.rolling24hVolumeUsd(), 257e8, "oldest $3 expired and $1 added");
+    }
 }

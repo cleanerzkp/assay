@@ -356,4 +356,17 @@ describe('clampDecision', () => {
         : buyResult.oracleFloorRaw,
     );
   });
+
+  it('fails closed on trade cooldown when wall clock steps backward behind lastTradeAtSec', () => {
+    const snap = makeSnapshot({ ts: 1_765_000_000 });
+    const result = clampDecision(
+      makeDecision({ action: 'rebalance', sellHbar: true, amountUsd: 5 }),
+      snap,
+      makePortfolio({ lastTradeAtSec: 1_765_000_030 }), // 30s ahead due to backward NTP step
+      { ...BASE_CONFIG, nowSec: 1_765_000_000, tradeCooldownSec: 1800 },
+    );
+
+    expect(result.final.action).toBe('hold');
+    expect(result.clampReasons).toContain('TRADE_COOLDOWN');
+  });
 });
