@@ -30,9 +30,9 @@ export const ASSAY_SPEND_CAP_USD = '$0.05 USDC';
 export const FIVE_LINE_BUYER_SNIPPET = [
   "const x402Fetch = createHederaX402Fetch({ accountId, privateKey, network: 'mainnet' });",
   "const res = await x402Fetch('https://assay.assayhbar.com/v1/integrity/HBAR');",
+  'if (!res.ok) throw new Error(`Assay blocked: HTTP ${res.status}`);',
   'const snapshot = (await res.json()) as SignedSnapshot;',
-  "const check = await verifySnapshotSignature(snapshot, '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd', 295);",
-  "if (!res.ok || !check.valid || snapshot.status !== 'ok') throw new Error(`Assay blocked: ${snapshot.status ?? res.status}`);",
+  "if (!(await verifySnapshotSignature(snapshot, '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd', 295)).valid || snapshot.status !== 'ok') throw new Error(`Assay blocked: ${snapshot.status}`);",
 ].join('\n');
 
 export interface BuyAssaySnapshotOptions {

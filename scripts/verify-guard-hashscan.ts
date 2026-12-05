@@ -1,15 +1,19 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isAddress, type Address } from 'viem';
+import { isAddress, type Address, type Hex } from 'viem';
 import { EVM_ADDRESS_REGEX, hashScanContractUrl } from '../src/config.js';
 import type { HederaNetwork } from '../src/types.js';
 
-export const DEFAULT_HASHSCAN_VERIFY_URL =
-  'https://server-verify.hashscan.io/verify/solc-json';
-export const DEFAULT_SOLC_VERSION = 'v0.8.30+commit.73712a01';
+export const DEFAULT_SOURCIFY_BASE_URL = 'https://sourcify.dev/server';
+export const DEFAULT_HASHSCAN_VERIFY_URL = DEFAULT_SOURCIFY_BASE_URL;
+export const DEFAULT_SOLC_VERSION = '0.8.30+commit.73712a01';
 export const DEFAULT_GUARD_ENTRY_FILE = 'contracts/src/AssayGuard.sol';
 export const DEFAULT_CONTRACT_NAME = 'AssayGuard';
+export const DEFAULT_POLL_ATTEMPTS = 20;
+export const DEFAULT_POLL_INTERVAL_MS = 1_500;
+
+const TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
 
 export interface SolidityStandardJsonInput {
   language: 'Solidity';
@@ -28,27 +32,32 @@ export interface SolidityStandardJsonInput {
   };
 }
 
+export interface SourcifyVerifyV2RequestBody {
+  stdJsonInput: SolidityStandardJsonInput;
+  compilerVersion: string;
+  contractIdentifier: string;
+  creationTransactionHash?: Hex;
+}
+
 export interface HashScanVerificationPayload {
+  baseUrl: string;
   endpoint: string;
+  verifyEndpoint: string;
+  checkEndpoint: string;
   network: HederaNetwork;
   chain: '295' | '296';
   chainId: 295 | 296;
   address: Address;
   contractName: string;
+  contractIdentifier: string;
   compilerVersion: string;
+  creationTransactionHash?: Hex;
   hashScanUrl: string;
+  foundryCommand: string;
   sourceKeys: string[];
   payloadBytes: number;
-  standardJsonInput: SolidityStandardJsonInput;
-  requestBody: {
-    address: Address;
-    chain: '295' | '296';
-    compilerVersion: string;
-    contractName: string;
-    files: {
-      'solc-input.json': string;
-    };
-  };
+  stdJsonInput: SolidityStandardJsonInput;
+  requestBody: SourcifyVerifyV2RequestBody;
 }
 
 export interface BuildHashScanVerificationOptions {
@@ -58,6 +67,7 @@ export interface BuildHashScanVerificationOptions {
   entryFile?: string;
   compilerVersion?: string;
   endpoint?: string;
+  creationTransactionHash?: string;
   rootDir?: string;
 }
 
@@ -68,15 +78,60 @@ export interface VerifyGuardCliOptions {
   entryFile: string;
   compilerVersion: string;
   endpoint: string;
+  creationTransactionHash?: Hex;
+  noPoll: boolean;
+  checkOnly: boolean;
   dryRun: boolean;
   help: boolean;
 }
 
-export interface HashScanVerificationSubmitResult {
-  endpoint: string;
+export interface SourcifyJobError {
+  customCode?: string;
+  message?: string;
+  errorId?: string;
+}
+
+export interface SourcifyJobContract {
+  match?: string | null;
+  creationMatch?: string | null;
+  runtimeMatch?: string | null;
+  chainId?: string | number;
+  address?: string;
+}
+
+export interface SourcifyVerificationResult {
+  verified: boolean;
+  alreadyVerified: boolean;
+  pending: boolean;
   status: number;
+  endpoint: string;
+  checkEndpoint: string;
+  pollUrl?: string;
   hashScanUrl: string;
+  verificationId: string | null;
+  match: string | null;
+  contract?: SourcifyJobContract;
   response: unknown;
+}
+
+export interface SourcifyContractCheckResult {
+  verified: boolean;
+  network: HederaNetwork;
+  chainId: 295 | 296;
+  address: Address;
+  endpoint: string;
+  hashScanUrl: string;
+  match: string | null;
+  contract: unknown;
+}
+
+export interface SubmitVerificationOptions {
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  noPoll?: boolean;
+  maxPollAttempts?: number;
+  pollIntervalMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
 }
 
 function toPosixPath(value: string): string {
@@ -213,25 +268,41 @@ function validateEvmAddress(rawAddress: string): Address {
   return trimmed as Address;
 }
 
-function validateEndpointUrl(rawUrl: string): string {
+function validateTxHash(rawHash: string): Hex {
+  const trimmed = rawHash.trim();
+  if (!TX_HASH_REGEX.test(trimmed)) {
+    throw new Error(`Invalid creation transaction hash "${rawHash}": expected 32-byte 0x hex`);
+  }
+  return trimmed as Hex;
+}
+
+function normalizeSourcifyBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid verification API URL: "${rawUrl}"`);
+    throw new Error(`Invalid Sourcify server URL: "${rawUrl}"`);
   }
   const isLocal =
     parsed.hostname === 'localhost' ||
     parsed.hostname === '127.0.0.1' ||
     parsed.hostname === '::1';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
-    throw new Error(`Verification API URL must use https:// (got "${parsed.protocol}")`);
+    throw new Error(`Sourcify server URL must use https:// (got "${parsed.protocol}")`);
   }
-  return trimmed;
+  return trimmed.replace(/\/+$/, '').replace(/\/v2\/verify$/, '');
 }
 
-/** Builds Solidity Standard JSON Input and the HashScan `/verify/solc-json` request payload. */
+function normalizeCompilerVersion(rawVersion: string): string {
+  const trimmed = rawVersion.trim();
+  if (!trimmed) {
+    throw new Error('Compiler version must be non-empty');
+  }
+  return trimmed.replace(/^v(?=\d)/i, '');
+}
+
+/** Builds Solidity Standard JSON Input and the Sourcify APIv2 `/v2/verify/:chainId/:address` payload. */
 export function buildHashScanVerificationPayload(
   opts: BuildHashScanVerificationOptions,
 ): HashScanVerificationPayload {
@@ -243,20 +314,25 @@ export function buildHashScanVerificationPayload(
   if (!contractName) {
     throw new Error('Contract name must be non-empty');
   }
-  const compilerVersion = (opts.compilerVersion ?? DEFAULT_SOLC_VERSION).trim();
-  if (!compilerVersion) {
-    throw new Error('Compiler version must be non-empty');
-  }
-  const endpoint = validateEndpointUrl(opts.endpoint ?? DEFAULT_HASHSCAN_VERIFY_URL);
+  const compilerVersion = normalizeCompilerVersion(
+    opts.compilerVersion ?? DEFAULT_SOLC_VERSION,
+  );
+  const baseUrl = normalizeSourcifyBaseUrl(opts.endpoint ?? DEFAULT_SOURCIFY_BASE_URL);
   const entryFile = opts.entryFile ?? DEFAULT_GUARD_ENTRY_FILE;
+  const creationTransactionHash =
+    opts.creationTransactionHash && opts.creationTransactionHash.trim() !== ''
+      ? validateTxHash(opts.creationTransactionHash)
+      : undefined;
 
   const sources = collectSoliditySources(entryFile, { rootDir: opts.rootDir });
   const sourceKeys = Object.keys(sources);
-  if (sourceKeys.length === 0) {
+  const entrySourceKey = sourceKeys[0];
+  if (!entrySourceKey) {
     throw new Error(`No Solidity sources collected from ${entryFile}`);
   }
 
-  const standardJsonInput: SolidityStandardJsonInput = {
+  const contractIdentifier = `${entrySourceKey}:${contractName}`;
+  const stdJsonInput: SolidityStandardJsonInput = {
     language: 'Solidity',
     sources,
     settings: {
@@ -273,30 +349,38 @@ export function buildHashScanVerificationPayload(
     },
   };
 
-  const requestBody = {
-    address,
-    chain,
+  const requestBody: SourcifyVerifyV2RequestBody = {
+    stdJsonInput,
     compilerVersion,
-    contractName,
-    files: {
-      'solc-input.json': JSON.stringify(standardJsonInput),
-    },
+    contractIdentifier,
+    ...(creationTransactionHash ? { creationTransactionHash } : {}),
   };
 
+  const verifyEndpoint = `${baseUrl}/v2/verify/${chain}/${address}`;
+  const checkEndpoint = `${baseUrl}/v2/contract/${chain}/${address}`;
   const payloadBytes = Buffer.byteLength(JSON.stringify(requestBody), 'utf8');
+  const foundryCommand =
+    `forge verify-contract ${address} ${contractIdentifier} --root contracts --chain-id ${chain} ` +
+    `--verifier sourcify --verifier-url "${baseUrl}" --compiler-version ${compilerVersion}`;
 
   return {
-    endpoint,
+    baseUrl,
+    endpoint: verifyEndpoint,
+    verifyEndpoint,
+    checkEndpoint,
     network,
     chain,
     chainId,
     address,
     contractName,
+    contractIdentifier,
     compilerVersion,
+    ...(creationTransactionHash ? { creationTransactionHash } : {}),
     hashScanUrl: hashScanContractUrl(network, address),
+    foundryCommand,
     sourceKeys,
     payloadBytes,
-    standardJsonInput,
+    stdJsonInput,
     requestBody,
   };
 }
@@ -311,7 +395,10 @@ export function parseVerifyGuardArgs(
   let contractName = DEFAULT_CONTRACT_NAME;
   let entryFile = DEFAULT_GUARD_ENTRY_FILE;
   let compilerVersion = DEFAULT_SOLC_VERSION;
-  let endpoint = DEFAULT_HASHSCAN_VERIFY_URL;
+  let endpoint = env.SOURCIFY_SERVER_URL?.trim() || DEFAULT_SOURCIFY_BASE_URL;
+  let creationTransactionHash: Hex | undefined;
+  let noPoll = false;
+  let checkOnly = false;
   let dryRun = false;
   let help = false;
 
@@ -332,6 +419,14 @@ export function parseVerifyGuardArgs(
     if (raw === undefined) continue;
     if (raw === '--dry-run') {
       dryRun = true;
+      continue;
+    }
+    if (raw === '--no-poll') {
+      noPoll = true;
+      continue;
+    }
+    if (raw === '--check-only') {
+      checkOnly = true;
       continue;
     }
     if (raw === '--help' || raw === '-h') {
@@ -377,9 +472,15 @@ export function parseVerifyGuardArgs(
       i = nextIdx;
       continue;
     }
-    if (flag === '--endpoint') {
+    if (flag === '--endpoint' || flag === '--url') {
       const [val, nextIdx] = readFlagValue(i, flag, inlineVal);
       endpoint = val;
+      i = nextIdx;
+      continue;
+    }
+    if (flag === '--creation-tx') {
+      const [val, nextIdx] = readFlagValue(i, flag, inlineVal);
+      creationTransactionHash = validateTxHash(val);
       i = nextIdx;
       continue;
     }
@@ -392,7 +493,7 @@ export function parseVerifyGuardArgs(
       throw new Error('Missing required --address 0x... (or GUARD_ADDRESS env var)');
     }
     validateEvmAddress(address);
-    validateEndpointUrl(endpoint);
+    normalizeSourcifyBaseUrl(endpoint);
   }
 
   return {
@@ -400,20 +501,159 @@ export function parseVerifyGuardArgs(
     network,
     contractName: contractName.trim(),
     entryFile: entryFile.trim(),
-    compilerVersion: compilerVersion.trim(),
-    endpoint: endpoint.trim(),
+    compilerVersion: normalizeCompilerVersion(compilerVersion),
+    endpoint: endpoint ? normalizeSourcifyBaseUrl(endpoint) : DEFAULT_SOURCIFY_BASE_URL,
+    ...(creationTransactionHash ? { creationTransactionHash } : {}),
+    noPoll,
+    checkOnly,
     dryRun,
     help,
   };
 }
 
-/** Submits the Standard JSON verification payload to the Hedera verification API. */
+async function parseJsonResponseSafe(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (text.trim() === '') return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { raw: text };
+  }
+}
+
+function extractSourcifyError(body: unknown): SourcifyJobError | null {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return null;
+  }
+  const obj = body as Record<string, unknown>;
+  const nested =
+    obj.error && typeof obj.error === 'object' && !Array.isArray(obj.error)
+      ? (obj.error as Record<string, unknown>)
+      : null;
+
+  const customCode =
+    typeof nested?.customCode === 'string'
+      ? nested.customCode
+      : typeof obj.customCode === 'string'
+        ? obj.customCode
+        : undefined;
+  const message =
+    typeof nested?.message === 'string'
+      ? nested.message
+      : typeof obj.message === 'string'
+        ? obj.message
+        : typeof obj.error === 'string'
+          ? obj.error
+          : undefined;
+  const errorId =
+    typeof nested?.errorId === 'string'
+      ? nested.errorId
+      : typeof obj.errorId === 'string'
+        ? obj.errorId
+        : undefined;
+
+  if (!customCode && !message && !errorId) return null;
+  return { customCode, message, errorId };
+}
+
+function formatSourcifyErrorMessage(
+  prefix: string,
+  errInfo: SourcifyJobError | null,
+  fallbackBody: unknown,
+): string {
+  if (errInfo) {
+    const codePart = errInfo.customCode ? ` [${errInfo.customCode}]` : '';
+    const msgPart = errInfo.message ?? 'Unknown verification error';
+    return `${prefix}${codePart}: ${msgPart}`;
+  }
+  return `${prefix}: ${typeof fallbackBody === 'string' ? fallbackBody : JSON.stringify(fallbackBody)}`;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, ms);
+  });
+}
+
+/** Checks current verification status on Sourcify APIv2 (`GET /v2/contract/:chainId/:address`). */
+export async function checkSourcifyContractStatus(opts: {
+  address: string;
+  network?: HederaNetwork;
+  endpoint?: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<SourcifyContractCheckResult> {
+  const address = validateEvmAddress(opts.address);
+  const network: HederaNetwork = opts.network ?? 'mainnet';
+  const chainId: 295 | 296 = network === 'mainnet' ? 295 : 296;
+  const baseUrl = normalizeSourcifyBaseUrl(opts.endpoint ?? DEFAULT_SOURCIFY_BASE_URL);
+  const endpoint = `${baseUrl}/v2/contract/${chainId}/${address}`;
+  const fetchImpl = opts.fetchFn ?? fetch;
+
+  const response = await fetchImpl(endpoint, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+  });
+
+  const body = await parseJsonResponseSafe(response);
+  if (response.status === 404) {
+    return {
+      verified: false,
+      network,
+      chainId,
+      address,
+      endpoint,
+      hashScanUrl: hashScanContractUrl(network, address),
+      match: null,
+      contract: body,
+    };
+  }
+
+  if (!response.ok) {
+    const errInfo = extractSourcifyError(body);
+    throw new Error(
+      formatSourcifyErrorMessage(
+        `Sourcify lookup failed (HTTP ${response.status})`,
+        errInfo,
+        body,
+      ),
+    );
+  }
+
+  const match =
+    body && typeof body === 'object' && !Array.isArray(body) && typeof (body as Record<string, unknown>).match === 'string'
+      ? ((body as Record<string, unknown>).match as string)
+      : null;
+
+  return {
+    verified: true,
+    network,
+    chainId,
+    address,
+    endpoint,
+    hashScanUrl: hashScanContractUrl(network, address),
+    match,
+    contract: body,
+  };
+}
+
+/**
+ * Submits the Standard JSON verification payload to Sourcify APIv2 and polls async jobs
+ * unless `noPoll` is set. Handles `202 { verificationId }` and `409 already_verified`.
+ */
 export async function submitHashScanVerification(
   payload: HashScanVerificationPayload,
-  fetchFn: typeof fetch = fetch,
-  timeoutMs: number = 30_000,
-): Promise<HashScanVerificationSubmitResult> {
-  const response = await fetchFn(payload.endpoint, {
+  opts: SubmitVerificationOptions = {},
+): Promise<SourcifyVerificationResult> {
+  const fetchImpl = opts.fetchFn ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 30_000;
+  const noPoll = opts.noPoll ?? false;
+  const maxPollAttempts = opts.maxPollAttempts ?? DEFAULT_POLL_ATTEMPTS;
+  const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const sleepFn = opts.sleepFn ?? defaultSleep;
+
+  const response = await fetchImpl(payload.verifyEndpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -423,30 +663,164 @@ export async function submitHashScanVerification(
     signal: AbortSignal.timeout(timeoutMs),
   });
 
-  const text = await response.text();
-  let parsed: unknown = text;
-  if (text.trim() !== '') {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = { raw: text };
-    }
-  } else {
-    parsed = null;
-  }
+  const parsed = await parseJsonResponseSafe(response);
 
-  if (!response.ok) {
+  if (response.status === 409) {
+    const errInfo = extractSourcifyError(parsed);
+    if (!errInfo?.customCode || errInfo.customCode === 'already_verified') {
+      return {
+        verified: true,
+        alreadyVerified: true,
+        pending: false,
+        status: 409,
+        endpoint: payload.verifyEndpoint,
+        checkEndpoint: payload.checkEndpoint,
+        hashScanUrl: payload.hashScanUrl,
+        verificationId: null,
+        match: 'already_verified',
+        response: parsed,
+      };
+    }
     throw new Error(
-      `HashScan verification API returned HTTP ${response.status}: ${typeof parsed === 'string' ? parsed : JSON.stringify(parsed)}`,
+      formatSourcifyErrorMessage('Sourcify APIv2 conflict (HTTP 409)', errInfo, parsed),
     );
   }
 
-  return {
-    endpoint: payload.endpoint,
-    status: response.status,
-    hashScanUrl: payload.hashScanUrl,
-    response: parsed,
-  };
+  if (!response.ok) {
+    const errInfo = extractSourcifyError(parsed);
+    throw new Error(
+      formatSourcifyErrorMessage(
+        `Sourcify APIv2 verification failed (HTTP ${response.status})`,
+        errInfo,
+        parsed,
+      ),
+    );
+  }
+
+  const bodyObj =
+    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+
+  // Handle direct synchronous match if returned
+  const directContract =
+    bodyObj.contract && typeof bodyObj.contract === 'object' && !Array.isArray(bodyObj.contract)
+      ? (bodyObj.contract as SourcifyJobContract)
+      : undefined;
+  if (directContract?.match === 'match' || directContract?.match === 'exact_match') {
+    return {
+      verified: true,
+      alreadyVerified: false,
+      pending: false,
+      status: response.status,
+      endpoint: payload.verifyEndpoint,
+      checkEndpoint: payload.checkEndpoint,
+      hashScanUrl: payload.hashScanUrl,
+      verificationId:
+        typeof bodyObj.verificationId === 'string' ? bodyObj.verificationId : null,
+      match: directContract.match,
+      contract: directContract,
+      response: parsed,
+    };
+  }
+
+  const verificationId =
+    typeof bodyObj.verificationId === 'string' && bodyObj.verificationId.trim() !== ''
+      ? bodyObj.verificationId.trim()
+      : null;
+
+  if (!verificationId) {
+    throw new Error(
+      `Sourcify APIv2 returned HTTP ${response.status} without verificationId or contract match: ${JSON.stringify(parsed)}`,
+    );
+  }
+
+  const pollUrl = `${payload.baseUrl}/v2/verify/${encodeURIComponent(verificationId)}`;
+  if (noPoll) {
+    return {
+      verified: false,
+      alreadyVerified: false,
+      pending: true,
+      status: response.status,
+      endpoint: payload.verifyEndpoint,
+      checkEndpoint: payload.checkEndpoint,
+      pollUrl,
+      hashScanUrl: payload.hashScanUrl,
+      verificationId,
+      match: null,
+      response: parsed,
+    };
+  }
+
+  for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
+    if (attempt > 0 && pollIntervalMs > 0) {
+      await sleepFn(pollIntervalMs);
+    }
+
+    const pollRes = await fetchImpl(pollUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const pollBody = await parseJsonResponseSafe(pollRes);
+
+    if (!pollRes.ok) {
+      const errInfo = extractSourcifyError(pollBody);
+      throw new Error(
+        formatSourcifyErrorMessage(
+          `Sourcify verification job poll failed (HTTP ${pollRes.status})`,
+          errInfo,
+          pollBody,
+        ),
+      );
+    }
+
+    const jobObj =
+      pollBody !== null && typeof pollBody === 'object' && !Array.isArray(pollBody)
+        ? (pollBody as Record<string, unknown>)
+        : {};
+    const jobError = extractSourcifyError(jobObj);
+    if (jobError) {
+      throw new Error(
+        formatSourcifyErrorMessage(
+          `Sourcify verification job ${verificationId} failed`,
+          jobError,
+          pollBody,
+        ),
+      );
+    }
+
+    if (jobObj.isJobCompleted === true) {
+      const contract =
+        jobObj.contract && typeof jobObj.contract === 'object' && !Array.isArray(jobObj.contract)
+          ? (jobObj.contract as SourcifyJobContract)
+          : undefined;
+      const match = contract?.match ?? null;
+      if (match === 'match' || match === 'exact_match') {
+        return {
+          verified: true,
+          alreadyVerified: false,
+          pending: false,
+          status: pollRes.status,
+          endpoint: payload.verifyEndpoint,
+          checkEndpoint: payload.checkEndpoint,
+          pollUrl,
+          hashScanUrl: payload.hashScanUrl,
+          verificationId,
+          match,
+          contract,
+          response: pollBody,
+        };
+      }
+      throw new Error(
+        `Sourcify verification job ${verificationId} completed without match (match=${String(match)})`,
+      );
+    }
+  }
+
+  throw new Error(
+    `Sourcify verification job ${verificationId} did not complete within ${maxPollAttempts} polls (${pollUrl})`,
+  );
 }
 
 function printUsage(): void {
@@ -454,12 +828,15 @@ function printUsage(): void {
 
 Options:
   --address <0x...>          Deployed AssayGuard EVM address (required unless GUARD_ADDRESS set)
-  --network <net>            mainnet | testnet (default: mainnet -> chain 295)
+  --network <net>            mainnet | testnet (default: mainnet -> chainId 295)
   --contract-name <name>     Contract name (default: ${DEFAULT_CONTRACT_NAME})
   --entry-file <path>        Entry Solidity file (default: ${DEFAULT_GUARD_ENTRY_FILE})
   --compiler-version <ver>   solc version tag (default: ${DEFAULT_SOLC_VERSION})
-  --endpoint <url>           Verification API URL (default: ${DEFAULT_HASHSCAN_VERIFY_URL})
-  --dry-run                  Bundle sources and print verification metadata without network calls
+  --endpoint, --url <url>    Sourcify v2 server base URL (default: ${DEFAULT_SOURCIFY_BASE_URL})
+  --creation-tx <0x...>      Optional 32-byte deployment transaction hash
+  --no-poll                  Return 202 verificationId immediately without polling job completion
+  --check-only               Check existing verification via GET /v2/contract/:chainId/:address
+  --dry-run                  Bundle sources and print Sourcify v2 metadata without network calls
   -h, --help                 Show help`);
 }
 
@@ -480,6 +857,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (opts.checkOnly) {
+    const checkRes = await checkSourcifyContractStatus({
+      address: opts.address,
+      network: opts.network,
+      endpoint: opts.endpoint,
+    });
+    console.log(JSON.stringify(checkRes, null, 2));
+    return;
+  }
+
   const payload = buildHashScanVerificationPayload({
     address: opts.address,
     network: opts.network,
@@ -487,6 +874,7 @@ async function main(): Promise<void> {
     entryFile: opts.entryFile,
     compilerVersion: opts.compilerVersion,
     endpoint: opts.endpoint,
+    creationTransactionHash: opts.creationTransactionHash,
   });
 
   if (opts.dryRun) {
@@ -494,18 +882,25 @@ async function main(): Promise<void> {
       JSON.stringify(
         {
           dryRun: true,
-          endpoint: payload.endpoint,
+          baseUrl: payload.baseUrl,
+          endpoint: payload.verifyEndpoint,
+          checkEndpoint: payload.checkEndpoint,
           network: payload.network,
           chain: payload.chain,
           chainId: payload.chainId,
           address: payload.address,
           contractName: payload.contractName,
+          contractIdentifier: payload.contractIdentifier,
           compilerVersion: payload.compilerVersion,
-          evmVersion: payload.standardJsonInput.settings.evmVersion,
-          optimizer: payload.standardJsonInput.settings.optimizer,
+          ...(payload.creationTransactionHash
+            ? { creationTransactionHash: payload.creationTransactionHash }
+            : {}),
+          evmVersion: payload.stdJsonInput.settings.evmVersion,
+          optimizer: payload.stdJsonInput.settings.optimizer,
           sourceKeys: payload.sourceKeys,
           payloadBytes: payload.payloadBytes,
           hashScanUrl: payload.hashScanUrl,
+          foundryCommand: payload.foundryCommand,
         },
         null,
         2,
@@ -514,7 +909,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const result = await submitHashScanVerification(payload);
+  const result = await submitHashScanVerification(payload, {
+    noPoll: opts.noPoll,
+  });
   console.log(JSON.stringify(result, null, 2));
   console.log(`HashScan: ${result.hashScanUrl}`);
 }
@@ -522,7 +919,7 @@ async function main(): Promise<void> {
 if (isCliEntrypoint(import.meta.url)) {
   main().catch((err) => {
     console.error(
-      'HashScan verification failed:',
+      'Sourcify / HashScan verification failed:',
       err instanceof Error ? err.message : String(err),
     );
     process.exit(1);
