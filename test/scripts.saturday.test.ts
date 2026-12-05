@@ -401,6 +401,28 @@ interface Leaf {}`,
       const collected = collectSoliditySources(join(srcDir, 'Root.sol'));
       expect(Object.keys(collected)).toEqual(['src/Root.sol', 'src/sub/Mid.sol', 'src/Leaf.sol']);
 
+      // Without foundry.toml -> remappings omitted; with foundry.toml -> sorted remappings included
+      const noTomlPayload = buildHashScanVerificationPayload({
+        address: '0x000000000000000000000000000000000000dEaD',
+        entryFile: join(srcDir, 'Root.sol'),
+        contractName: 'Root',
+      });
+      expect(noTomlPayload.stdJsonInput.settings.remappings).toBeUndefined();
+
+      writeFileSync(
+        join(dir, 'foundry.toml'),
+        `[profile.default]\nremappings = [\n  "z-lib/=lib/z/", # inline comment\n  "a-lib/=lib/a/"\n]\n`,
+      );
+      const withTomlPayload = buildHashScanVerificationPayload({
+        address: '0x000000000000000000000000000000000000dEaD',
+        entryFile: join(srcDir, 'Root.sol'),
+        contractName: 'Root',
+      });
+      expect(withTomlPayload.stdJsonInput.settings.remappings).toEqual([
+        'a-lib/=lib/a/',
+        'z-lib/=lib/z/',
+      ]);
+
       writeFileSync(
         join(srcDir, 'BadEscape.sol'),
         `pragma solidity ^0.8.30;\nimport "../../Outside.sol";\ncontract BadEscape {}`,
@@ -444,6 +466,10 @@ interface Leaf {}`,
           '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'],
         },
       });
+      expect(payload.stdJsonInput.settings.remappings).toEqual([
+        '@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/',
+        'forge-std/=lib/forge-std/src/',
+      ]);
       expect(Object.keys(payload.stdJsonInput.sources)).toEqual([
         'src/AssayGuard.sol',
         'src/interfaces/IAssayGuard.sol',

@@ -208,10 +208,13 @@ export function createX402FacilitatorClient(
       return cachedSupported.data;
     }
 
-    const { response, body } = await postOrGetWithFallback('/supported', {
+    // Never fail over /supported across facilitators: feePayer must match primary /settle.
+    const response = await fetchFn(`${primary}/supported`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    const body = await safeReadJson(response);
 
     if (!response.ok) {
       throw new Error(`Facilitator /supported failed with HTTP ${response.status}`);

@@ -68,8 +68,10 @@ export const HEDERA_ADDRESSES = {
     chainId: 296 as const,
     mirrorNodeBaseUrl: 'https://testnet.mirrornode.hedera.com',
     hashScanBaseUrl: 'https://hashscan.io/testnet',
-    poolEntityId: '0.0.3964804',
-    poolEvm: '0x00000000000000000000000000000000003c7f84' as Address,
+    // No canonical SaucerSwap V2 WHBAR/USDC pool or Chainlink USDT/USD feed on Hedera testnet;
+    // never reuse mainnet entity 0.0.3964804 or mainnet USDT/USD proxy on chainId 296.
+    poolEntityId: null as string | null,
+    poolEvm: null as Address | null,
     poolFee: 1500,
     swapRouterEntityId: '0.0.1414040',
     swapRouterEvm: '0x0000000000000000000000000000000000159398' as Address,
@@ -81,7 +83,7 @@ export const HEDERA_ADDRESSES = {
     usdcDecimals: 6,
     chainlinkHbarUsd: '0x59bC155EB6c6C415fE43255aF66EcF0523c92B4a' as Address,
     chainlinkUsdcUsd: '0xb632a7e7e02d76c0Ce99d9C62c7a2d1B5F92B6B5' as Address,
-    chainlinkUsdtUsd: '0x8F4978D9e5eA44bF915611b73f45003c61f1BC79' as Address,
+    chainlinkUsdtUsd: null as Address | null,
     supraPushOracle: null as Address | null,
     supraHbarUsdtPairId: 75n,
     htsSystemContract: '0x0000000000000000000000000000000000000167' as Address,

@@ -130,6 +130,16 @@ function decodePaymentResponseHeader(rawHeader: string | null): DecodedPaymentRe
   return { txHash, amountUsd, asset };
 }
 
+const ATOMIC_AMOUNT_REGEX = /^\d+$/;
+
+function parsePositiveAtomicAmount(raw: unknown): bigint | null {
+  if (typeof raw !== 'string' || !ATOMIC_AMOUNT_REGEX.test(raw)) {
+    return null;
+  }
+  const amount = BigInt(raw);
+  return amount > 0n ? amount : null;
+}
+
 export function createHederaX402Fetch(opts: HederaX402FetchOptions): typeof fetch {
   if (!isValidHederaAccountId(opts.accountId)) {
     throw new Error(
@@ -147,10 +157,56 @@ export function createHederaX402Fetch(opts: HederaX402FetchOptions): typeof fetc
   const signer = createClientHederaSigner(opts.accountId.trim(), privateKey, {
     network: caip2Network,
   });
-  const client = new x402Client().register(caip2Network, new ExactHederaScheme(signer));
   const underlyingFetch = opts.baseFetch ?? fetch;
 
   let wrappedFetch!: typeof fetch;
+  const client = new x402Client()
+    .register(caip2Network, new ExactHederaScheme(signer))
+    .setSpendControls({
+      allowedAssets: [
+        {
+          network: caip2Network,
+          asset: expectedAsset,
+          maxAmountPerPayment: maxAmountUsdcRaw.toString(),
+        },
+      ],
+    })
+    .registerPolicy((_version, reqs) =>
+      reqs.filter((req) => {
+        if (req.network !== caip2Network || req.asset !== expectedAsset) {
+          return false;
+        }
+        const amt = parsePositiveAtomicAmount(req.amount);
+        return amt !== null && amt <= maxAmountUsdcRaw;
+      }),
+    )
+    .onBeforePaymentCreation(async ({ selectedRequirements }) => {
+      if (
+        selectedRequirements.network !== caip2Network ||
+        selectedRequirements.asset !== expectedAsset
+      ) {
+        return {
+          abort: true,
+          reason: `X402_SPEND_CAP_EXCEEDED: selected option ${selectedRequirements.network}/${selectedRequirements.asset} does not match ${caip2Network}/${expectedAsset}`,
+        };
+      }
+      const amt = parsePositiveAtomicAmount(selectedRequirements.amount);
+      if (amt === null || amt > maxAmountUsdcRaw) {
+        return {
+          abort: true,
+          reason: `X402_SPEND_CAP_EXCEEDED: selected amount ${String(selectedRequirements.amount)} exceeds max cap ${maxAmountUsdcRaw.toString()}`,
+        };
+      }
+      verifiedChargesByFetch.set(wrappedFetch, {
+        amountRaw: amt,
+        asset: selectedRequirements.asset,
+        payTo: typeof selectedRequirements.payTo === 'string' ? selectedRequirements.payTo : '',
+      });
+    })
+    .onPaymentCreationFailure(async () => {
+      verifiedChargesByFetch.delete(wrappedFetch);
+    });
+
   const guardedBaseFetch: typeof fetch = async (input, init) => {
     const response = await underlyingFetch(input, init);
     if (response.status === 402) {
@@ -173,36 +229,24 @@ export function createHederaX402Fetch(opts: HederaX402FetchOptions): typeof fetc
         );
       }
 
-      let chosen: VerifiedChallengeRecord | null = null;
+      let hasCompliantOption = false;
       let minSeenRaw: bigint | null = null;
       for (const entry of matching) {
-        if (typeof entry.amount !== 'string') continue;
-        let amt: bigint;
-        try {
-          amt = BigInt(entry.amount);
-        } catch {
-          continue;
-        }
-        if (amt <= 0n) continue;
+        const amt = parsePositiveAtomicAmount(entry.amount);
+        if (amt === null) continue;
         if (minSeenRaw === null || amt < minSeenRaw) {
           minSeenRaw = amt;
         }
-        if (amt <= maxAmountUsdcRaw && (!chosen || amt < chosen.amountRaw)) {
-          chosen = {
-            amountRaw: amt,
-            asset: expectedAsset,
-            payTo: typeof entry.payTo === 'string' ? entry.payTo : '',
-          };
+        if (amt <= maxAmountUsdcRaw) {
+          hasCompliantOption = true;
         }
       }
 
-      if (!chosen) {
+      if (!hasCompliantOption) {
         throw new Error(
           `X402_SPEND_CAP_EXCEEDED: requested amount ${minSeenRaw?.toString() ?? 'unknown'} exceeds max cap ${maxAmountUsdcRaw.toString()}`,
         );
       }
-
-      verifiedChargesByFetch.set(wrappedFetch, chosen);
     }
     return response;
   };

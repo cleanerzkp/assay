@@ -18,6 +18,7 @@ import {
   tickToUsdPerHbar,
 } from './math.js';
 import { signSnapshotPayload, verifySnapshotSignature } from './signer.js';
+import { validateSignedSnapshot } from './validate.js';
 
 export const POOL_TWAP_WINDOW_SEC = 1800;
 
@@ -109,11 +110,16 @@ async function readChainlinkRoundData(
     functionName: 'latestRoundData',
   });
   const raw = await mirror.ethCall(proxyAddress, data, blockNumber);
-  const [roundId, answer, , updatedAt] = decodeFunctionResult({
+  const [roundId, answer, , updatedAt, answeredInRound] = decodeFunctionResult({
     abi: CHAINLINK_ABI,
     functionName: 'latestRoundData',
     data: raw,
   });
+  if (roundId === 0n || answeredInRound < roundId) {
+    throw new Error(
+      `Chainlink feed ${proxyAddress} returned incomplete round (roundId=${roundId}, answeredInRound=${answeredInRound})`,
+    );
+  }
   return {
     roundId,
     answer,
@@ -322,14 +328,18 @@ export async function buildSnapshot(opts: BuildSnapshotOptions): Promise<SignedS
     await Promise.all([
       readChainlinkFeed(opts.mirror, net.chainlinkHbarUsd, block).catch(() => null),
       readChainlinkFeed(opts.mirror, net.chainlinkUsdcUsd, block).catch(() => null),
-      readPoolObserve(opts.mirror, net.poolEvm, POOL_TWAP_WINDOW_SEC, block).catch(() => null),
-      readPoolSlot0(opts.mirror, net.poolEvm, block).catch(() => null),
+      net.poolEvm
+        ? readPoolObserve(opts.mirror, net.poolEvm, POOL_TWAP_WINDOW_SEC, block).catch(() => null)
+        : Promise.resolve(null),
+      net.poolEvm
+        ? readPoolSlot0(opts.mirror, net.poolEvm, block).catch(() => null)
+        : Promise.resolve(null),
       supraAddress
         ? readSupraRaw(opts.mirror, supraAddress, opts.config.supraHbarUsdtPairId, block).catch(
             () => null,
           )
         : Promise.resolve(null),
-      supraAddress
+      supraAddress && net.chainlinkUsdtUsd
         ? readChainlinkRoundData(opts.mirror, net.chainlinkUsdtUsd, block).catch(() => null)
         : Promise.resolve(null),
     ]);
@@ -395,7 +405,7 @@ export async function buildSnapshot(opts: BuildSnapshotOptions): Promise<SignedS
       priceUsdc: oraclePrice ? oraclePrice.priceDecimal : '0.00000000',
     },
     pool: {
-      id: net.poolEntityId,
+      id: net.poolEntityId ?? 'unconfigured-pool',
       block,
       windowSec: POOL_TWAP_WINDOW_SEC,
       meanTick: twapResult ? twapResult.meanTick : 0,
@@ -420,6 +430,40 @@ export async function replaySnapshot(
   opts: ReplaySnapshotOptions,
 ): Promise<ReplayCheckResult> {
   const expectedSigner = opts.expectedSigner ?? null;
+  const validation = validateSignedSnapshot(snapshot, 'Invalid snapshot payload:');
+  if (!validation.ok) {
+    const rawObj =
+      snapshot !== null && typeof snapshot === 'object'
+        ? (snapshot as unknown as Record<string, unknown>)
+        : {};
+    const rawPool =
+      rawObj.pool !== null && typeof rawObj.pool === 'object'
+        ? (rawObj.pool as Record<string, unknown>)
+        : {};
+    const rawGap =
+      rawObj.gapBps !== null && typeof rawObj.gapBps === 'object'
+        ? (rawObj.gapBps as Record<string, unknown>)
+        : {};
+    return {
+      snapshotId: typeof rawObj.id === 'string' ? rawObj.id : 'unknown',
+      block: typeof rawPool.block === 'number' && Number.isFinite(rawPool.block) ? rawPool.block : 0,
+      signatureValid: false,
+      recoveredSigner: ZERO_ADDRESS_LOWER as Address,
+      expectedSigner,
+      signerMatchesExpected: expectedSigner ? false : null,
+      replayedOraclePriceUsdc: null,
+      replayedTwapPriceUsdc: null,
+      replayedGapOraclePoolBps: null,
+      signedGapOraclePoolBps:
+        typeof rawGap.oraclePool === 'number' && Number.isFinite(rawGap.oraclePool)
+          ? rawGap.oraclePool
+          : 0,
+      gapDeltaBps: null,
+      verified: false,
+      errors: [validation.error],
+    };
+  }
+
   const sigCheck = await verifySnapshotSignature(
     snapshot,
     expectedSigner,
@@ -443,13 +487,17 @@ export async function replaySnapshot(
   const warnGapBps = 100;
   const haltGapBps = 250;
 
-  if (snapshot.pool.id !== net.poolEntityId) {
+  if (!net.poolEntityId || !net.poolEvm) {
+    errors.push(`No canonical SaucerSwap V2 pool is configured for Hedera ${opts.config.network}`);
+  } else if (snapshot.pool.id !== net.poolEntityId) {
     errors.push(
       `Snapshot pool ID "${snapshot.pool.id}" does not match canonical pool "${net.poolEntityId}"`,
     );
   }
 
-  if (!Number.isInteger(block) || block <= 0) {
+  if (!net.poolEvm) {
+    // Skip Mirror pool replay when no canonical pool exists on this network
+  } else if (!Number.isInteger(block) || block <= 0) {
     errors.push(`Invalid snapshot block number for replay: ${block}`);
   } else if (!Number.isInteger(windowSec) || windowSec !== POOL_TWAP_WINDOW_SEC) {
     errors.push(

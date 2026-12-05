@@ -13,9 +13,9 @@ import {
   Client,
   ContractExecuteTransaction,
   ContractId,
-  PrivateKey,
 } from '@hiero-ledger/sdk';
 import { hashScanTxUrl, isValidHederaAccountId } from '../config.js';
+import { parseHederaPrivateKey } from '../hcs/outbox.js';
 import type {
   GuardDryRunResult,
   GuardExecutionResult,
@@ -298,18 +298,6 @@ export async function executeGuardTrade(
   }
 }
 
-function parseHederaOperatorKey(rawKey: string): PrivateKey {
-  const trimmed = rawKey.trim();
-  if (/^30[0-9a-fA-F]{60,}$/.test(trimmed)) {
-    return PrivateKey.fromStringDer(trimmed);
-  }
-  const stripped = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
-  if (/^[0-9a-fA-F]{64}$/.test(stripped)) {
-    return PrivateKey.fromStringECDSA(stripped);
-  }
-  return PrivateKey.fromStringECDSA(trimmed);
-}
-
 /**
  * Create a live Hedera ContractExecuteTransaction submitter backed by @hiero-ledger/sdk 2.90.1.
  * Uses gas = 1_500_000 by default (unused gas refunded per HIP-1249).
@@ -321,7 +309,7 @@ export function createHederaGuardSubmitter(config: HederaGuardSubmitterConfig): 
     );
   }
   const operatorId = AccountId.fromString(config.accountId.trim());
-  const operatorKey = parseHederaOperatorKey(config.privateKey);
+  const operatorKey = parseHederaPrivateKey(config.privateKey);
 
   return async ({ guardAddress, calldata, gas }: GuardSubmitParams): Promise<GuardSubmitResult> => {
     const client = config.network === 'testnet' ? Client.forTestnet() : Client.forMainnet();
