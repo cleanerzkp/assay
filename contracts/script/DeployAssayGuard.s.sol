@@ -13,7 +13,8 @@ import {IAssayGuard} from "../src/interfaces/IAssayGuard.sol";
 ///        --root contracts --rpc-url $HEDERA_RPC_URL --broadcast --legacy
 contract DeployAssayGuard is ScriptBase {
     // Canonical Hedera Mainnet (chainId 295) addresses (EIP-55 checksummed)
-    address internal constant MAINNET_POOL = 0x00000000000000000000000000000000003C7f84; // 0.0.3964804
+    // SaucerSwap V2 pool 0.0.3964804 is CREATE2-deployed; on-chain HSCS calls MUST use its real EVM address (not long-zero 0x...3C7f84).
+    address internal constant MAINNET_POOL = 0xC5B707348dA504E9Be1bD4E21525459830e7B11d; // 0.0.3964804
     address internal constant MAINNET_ROUTER = 0x00000000000000000000000000000000003c437A; // 0.0.3949434
     address internal constant MAINNET_WHBAR = 0x0000000000000000000000000000000000163B5a; // 0.0.1456986
     address internal constant MAINNET_USDC = 0x000000000000000000000000000000000006f89a; // 0.0.456858

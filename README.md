@@ -92,7 +92,7 @@ flowchart LR
 
 | Contract / Asset | Identifier | Notes |
 | --- | --- | --- |
-| **SaucerSwap V2 HBAR/USDC Pool** | `0.0.3964804` (`0x...3c7f84`) | `token0 = USDC` (6 dec), `token1 = WHBAR` (8 dec), fee `1500` (0.15%); 30-min TWAP via `observe([1800, 0])` |
+| **SaucerSwap V2 HBAR/USDC Pool** | `0.0.3964804` (`0xC5B707348dA504E9Be1bD4E21525459830e7B11d`) | `token0 = USDC` (6 dec), `token1 = WHBAR` (8 dec), fee `1500` (0.15%); 30-min TWAP via `observe([1800, 0])` |
 | **SaucerSwap V2 SwapRouter** | `0.0.3949434` (`0x...3c437a`) | Fixed packed path constructed inside `AssayGuard.sol` via `exactInput` |
 | **WHBAR / USDC (Mainnet)** | `0.0.1456986` (8 dec) / `0.0.456858` (6 dec) | Held directly by `AssayGuard.sol` (no native HBAR wrap/unwrap per swap) |
 | **USDC (Hedera testnet)** | `0.0.429274` | Circle testnet faucet; testnet router `0.0.1414040` |

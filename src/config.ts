@@ -43,8 +43,8 @@ export const HEDERA_ADDRESSES = {
     mirrorNodeBaseUrl: 'https://mainnet-public.mirrornode.hedera.com',
     hashScanBaseUrl: 'https://hashscan.io/mainnet',
     poolEntityId: '0.0.3964804',
-    /** 0.0.3964804 -> 0x3c7f84 */
-    poolEvm: '0x00000000000000000000000000000000003c7f84' as Address,
+    /** 0.0.3964804 -> CREATE2 EVM address (required for on-chain HSCS calls; long-zero returns 0x) */
+    poolEvm: '0xC5B707348dA504E9Be1bD4E21525459830e7B11d' as Address,
     poolFee: 1500,
     swapRouterEntityId: '0.0.3949434',
     /** 0.0.3949434 -> 0x3c437a */
