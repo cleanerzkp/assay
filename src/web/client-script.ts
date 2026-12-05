@@ -2,12 +2,13 @@
  * Client-side controller for the Assay Live Instrument page.
  *
  * Responsibilities:
- * - Resolves Assay ENSv2 records on Sepolia starting from the ENS name alone.
- * - Fetches the latest 5-minute preview snapshot (or a specific `/r/<id>` snapshot).
- * - Renders the Verdict Seal + Vernier Divergence Ruler (0-300 bps).
- * - Runs 1-click historical Mirror Node replay (`/v1/verify/:id`) and side-by-side diffs.
- * - Runs interactive Test-a-Trade guard simulations (`/v1/check-trade`).
- * - Loads public Clearinghouse books + last 50 Shadow Decisions (`/v1/ledger`).
+ * - Resolves Assay ENSv2 records on Sepolia starting from the ENS name alone, deduplicating boot calls.
+ * - Fetches the latest 5-minute preview snapshot (or a specific `/r/<id>` snapshot) and ledger in parallel.
+ * - Renders the Verdict Seal + Vernier Divergence Ruler (0-300 bps) with GPU active fill, headroom pill,
+ *   zero-dependency NumberFlow rolling digits, interactive Calibration Inspector, and 30s live polling.
+ * - Runs 1-click historical Mirror Node replay (`/v1/verify/:id`) with a 4-step live verification stepper.
+ * - Runs interactive Test-a-Trade guard simulations (`/v1/check-trade`) with USD presets and floor comparison.
+ * - Drives `Integrate Assay` snippet tabs (`cURL 402`, `x402 Buyer TS`, `Agent Kit v4 Policy`) & animated Copy->Check icons.
  * - Registers read-only WebMCP tools via `document.modelContext.registerTool` behind feature detection.
  */
 export function buildClientScript(): string {
@@ -24,9 +25,19 @@ export function buildClientScript(): string {
     snapshot: null,
     replay: null,
     sellHbar: true,
+    activePresetUsd: null,
     shadowTradesOnly: false,
     ledger: null,
+    calibrationPreset: 'live',
+    integrateTab: 'curl',
   };
+
+  var bootSeq = 0;
+  var activeController = null;
+  var inFlightEnsName = null;
+  var lastTelemetryAtMs = 0;
+  var pollTimer = null;
+  var booted = false;
 
   var REASON_COPY = {
     OK: 'All active price sources agree within calibration tolerances.',
@@ -38,6 +49,54 @@ export function buildClientScript(): string {
     BOUND_HIT: 'A Chainlink feed reached its aggregator min or max circuit-breaker bound.',
     TWAP_UNAVAILABLE: 'SaucerSwap 30-minute TWAP observation could not be read from Mirror Node.',
   };
+
+  var CALIBRATION_PRESETS = {
+    120: {
+      gapBps: 120,
+      status: 'warn',
+      word: 'WARN',
+      reason: 'GAP_WARN',
+      summary: 'Previewing 120 bps divergence: exceeds the 100 bps warn threshold while remaining under the 150 bps guard cutoff.',
+    },
+    180: {
+      gapBps: 180,
+      status: 'halt',
+      word: 'REVERT',
+      reason: 'GUARD_CUTOFF',
+      summary: 'Previewing 180 bps divergence: inside the 100 to 250 bps warn band, yet past the 150 bps AssayGuard cutoff so swaps revert.',
+    },
+    265: {
+      gapBps: 265,
+      status: 'halt',
+      word: 'HALT',
+      reason: 'GAP_HALT',
+      summary: 'Previewing 265 bps divergence: exceeds the 250 bps halt limit. Both trading decisions and AssayGuard block swaps.',
+    },
+  };
+
+  var COPY_PAIR_HTML =
+    '<span class="copy-icon-pair" aria-hidden="true">' +
+      '<svg class="btn-svg copy-icon-default" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />' +
+        '<path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5" />' +
+      '</svg>' +
+      '<svg class="btn-svg copy-icon-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M3.5 8.5 6.5 11.5 12.5 4.5" />' +
+      '</svg>' +
+    '</span>';
+
+  var SHIELD_ALLOW_SVG =
+    '<svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M8 1.75 13 3.75v4c0 3.1-2.1 5.45-5 6.5-2.9-1.05-5-3.4-5-6.5v-4L8 1.75Z" />' +
+      '<path d="M5.75 8.15 7.25 9.65 10.5 6.4" />' +
+    '</svg>';
+
+  var SHIELD_REVERT_SVG =
+    '<svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M8 1.75 13 3.75v4c0 3.1-2.1 5.45-5 6.5-2.9-1.05-5-3.4-5-6.5v-4L8 1.75Z" />' +
+      '<path d="M8 5.4v3.2" />' +
+      '<path d="M8 10.9h.01" />' +
+    '</svg>';
 
   function $(id) {
     return document.getElementById(id);
@@ -88,11 +147,192 @@ export function buildClientScript(): string {
     return (delta / 3600).toFixed(1) + 'h ago';
   }
 
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
   function pulseReveal(el) {
     if (!el) return;
     el.classList.remove('reveal-update');
     void el.offsetWidth;
     el.classList.add('reveal-update');
+  }
+
+  /* Sliding Segmented Control Helper */
+  function setSegmentedIndex(container, idx, activeAttr) {
+    if (!container) return;
+    var attr = activeAttr || 'aria-pressed';
+    var count = Number(container.style.getPropertyValue('--seg-count')) || container.querySelectorAll('.segmented-btn').length || 2;
+    var clamped = Math.max(0, Math.min(count - 1, idx));
+    container.style.setProperty('--seg-index', String(clamped));
+    container.style.setProperty('--seg-col2', String(clamped % 2));
+    container.style.setProperty('--seg-row2', String(Math.floor(clamped / 2)));
+    var buttons = container.querySelectorAll('.segmented-btn');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute(attr, String(i === clamped));
+    }
+  }
+
+  /* Zero-dependency NumberFlow-style Vertical Rolling Digit Engine */
+  function createDigitSlotElement(initialDigit) {
+    var slot = document.createElement('span');
+    slot.className = 'nf-digit-slot';
+    slot.style.setProperty('--nf-d', String(initialDigit || '0'));
+    slot.style.setProperty('--nf-i', '0');
+
+    var reel = document.createElement('span');
+    reel.className = 'nf-digit-reel';
+    reel.setAttribute('aria-hidden', 'true');
+
+    for (var d = 0; d <= 9; d++) {
+      var cell = document.createElement('span');
+      cell.className = 'nf-digit-cell';
+      cell.textContent = String(d);
+      reel.appendChild(cell);
+    }
+
+    slot.appendChild(reel);
+    return slot;
+  }
+
+  function renderRollingNumber(el, formattedText) {
+    if (!el) return;
+    var text = formattedText == null ? '' : String(formattedText);
+    if (el.dataset.nfText === text) return;
+
+    el.dataset.nfText = text;
+    el.setAttribute('aria-label', text);
+
+    if (!/\\d/.test(text)) {
+      el.classList.remove('nf-value');
+      el.removeAttribute('data-nf-pattern');
+      el.textContent = text;
+      return;
+    }
+
+    var patternParts = [];
+    var digits = [];
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (ch >= '0' && ch <= '9') {
+        patternParts.push('D');
+        digits.push(ch);
+      } else {
+        patternParts.push('S' + ch);
+      }
+    }
+    var pattern = patternParts.join('');
+    var existingSlots = el.querySelectorAll('.nf-digit-slot');
+
+    if (el.dataset.nfPattern === pattern && existingSlots.length === digits.length) {
+      for (var j = 0; j < existingSlots.length; j++) {
+        existingSlots[j].style.setProperty('--nf-d', digits[j]);
+        existingSlots[j].style.setProperty('--nf-i', String(j));
+      }
+      return;
+    }
+
+    var oldDigits = [];
+    for (var m = 0; m < existingSlots.length; m++) {
+      oldDigits.push(existingSlots[m].style.getPropertyValue('--nf-d') || '0');
+    }
+
+    var visual = document.createElement('span');
+    visual.className = 'nf-visual';
+    visual.setAttribute('aria-hidden', 'true');
+
+    var staticBuf = '';
+    var digitCursor = 0;
+    var reduced = prefersReducedMotion();
+
+    function flushStatic() {
+      if (!staticBuf) return;
+      var s = document.createElement('span');
+      s.className = 'nf-static';
+      s.textContent = staticBuf;
+      visual.appendChild(s);
+      staticBuf = '';
+    }
+
+    for (var p = 0; p < text.length; p++) {
+      var c = text.charAt(p);
+      if (c >= '0' && c <= '9') {
+        flushStatic();
+        var startDigit = c;
+        if (!reduced) {
+          var rightIdx = oldDigits.length - (digits.length - digitCursor);
+          startDigit = rightIdx >= 0 && rightIdx < oldDigits.length ? oldDigits[rightIdx] : '0';
+        }
+        var slotEl = createDigitSlotElement(startDigit);
+        slotEl.style.setProperty('--nf-i', String(digitCursor));
+        visual.appendChild(slotEl);
+        digitCursor++;
+      } else {
+        staticBuf += c;
+      }
+    }
+    flushStatic();
+
+    el.classList.add('nf-value');
+    el.dataset.nfPattern = pattern;
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+    el.appendChild(visual);
+
+    if (!reduced && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(function () {
+          if (el.dataset.nfText !== text) return;
+          var slots = el.querySelectorAll('.nf-digit-slot');
+          for (var k = 0; k < slots.length; k++) {
+            slots[k].style.setProperty('--nf-d', digits[k]);
+            slots[k].style.setProperty('--nf-i', String(k));
+          }
+        });
+      });
+    } else {
+      var staticSlots = el.querySelectorAll('.nf-digit-slot');
+      for (var r = 0; r < staticSlots.length; r++) {
+        staticSlots[r].style.setProperty('--nf-d', digits[r]);
+        staticSlots[r].style.setProperty('--nf-i', String(r));
+      }
+    }
+  }
+
+  /* Clipboard + animated Copy -> Check feedback */
+  function copyTextWithFeedback(btn, text, idleLabel, doneLabel) {
+    if (!btn || !text) return;
+
+    function markCopied() {
+      btn.dataset.copied = 'true';
+      var lbl = btn.querySelector('.btn-label');
+      if (lbl && doneLabel) lbl.textContent = doneLabel;
+      if (btn._copyTimer) clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(function () {
+        btn.dataset.copied = 'false';
+        if (lbl && idleLabel) lbl.textContent = idleLabel;
+      }, 1800);
+    }
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(markCopied).catch(function () {});
+    }
+  }
+
+  function renderMonoCopyRow(displayText, fullText, copyAriaLabel, suffixTag) {
+    var safeFull = esc(fullText);
+    var safeDisp = esc(displayText);
+    var tagHtml = suffixTag ? '<span class="mono-copy-tag">' + esc(suffixTag) + '</span>' : '';
+    return (
+      '<div class="mono-copy-row">' +
+        '<span class="mono mono-copy-val" title="' + safeFull + '">' + safeDisp + '</span>' +
+        tagHtml +
+        '<button type="button" class="icon-copy-btn" data-copy-value="' + safeFull + '" data-copied="false" aria-label="' + esc(copyAriaLabel) + '" title="Copy full value">' +
+          COPY_PAIR_HTML +
+        '</button>' +
+      '</div>'
+    );
   }
 
   function getExpectedSigner() {
@@ -122,9 +362,10 @@ export function buildClientScript(): string {
     return body;
   }
 
-  /* Theme toggle (pure L inversion via [data-theme]) */
+  /* Theme toggle with transition-suppression guard & View Transitions API */
   function initTheme() {
     var toggle = $('theme-toggle');
+    var label = $('theme-toggle-label');
     var stored = null;
     try {
       stored = localStorage.getItem('assay-theme');
@@ -138,7 +379,9 @@ export function buildClientScript(): string {
       if (toggle) {
         var isDark = mode === 'dark';
         toggle.setAttribute('aria-pressed', String(isDark));
-        toggle.textContent = isDark ? 'Daylight mode' : 'Dark mode';
+        if (label) {
+          label.textContent = isDark ? 'Daylight mode' : 'Dark mode';
+        }
       }
     }
 
@@ -147,15 +390,49 @@ export function buildClientScript(): string {
     if (toggle) {
       toggle.addEventListener('click', function () {
         var next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-        applyTheme(next);
-        try {
-          localStorage.setItem('assay-theme', next);
-        } catch (_e) {}
+        var root = document.documentElement;
+        root.setAttribute('data-theme-switching', 'true');
+
+        function commit() {
+          applyTheme(next);
+          try {
+            localStorage.setItem('assay-theme', next);
+          } catch (_e) {}
+        }
+
+        function releaseGuard() {
+          if (typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(function () {
+              window.requestAnimationFrame(function () {
+                root.removeAttribute('data-theme-switching');
+              });
+            });
+          } else {
+            root.removeAttribute('data-theme-switching');
+          }
+        }
+
+        if (!prefersReducedMotion() && typeof document.startViewTransition === 'function') {
+          try {
+            var vt = document.startViewTransition(commit);
+            if (vt && vt.finished && typeof vt.finished.finally === 'function') {
+              vt.finished.finally(releaseGuard);
+              return;
+            }
+          } catch (_vtErr) {
+            commit();
+            releaseGuard();
+            return;
+          }
+        }
+
+        commit();
+        releaseGuard();
       });
     }
   }
 
-  /* Render Panel 1: ENS Identity & Fleet Trace */
+  /* Render Panel: ENS Identity & Fleet Trace */
   function renderEns(ens) {
     var container = $('ens-content');
     if (!container) return;
@@ -176,20 +453,44 @@ export function buildClientScript(): string {
     }
 
     var effectiveSigner = ens.signerAddress || bootstrap.refereeAddress || null;
-    var signerSuffix = ens.signerAddress ? '' : (effectiveSigner ? ' (local fallback)' : '');
+    var signerSuffix = ens.signerAddress ? '' : (effectiveSigner ? '(local fallback)' : '');
     var effectiveTopic = ens.hcsTopic || bootstrap.hcsTopicId || null;
-    var topicSuffix = ens.hcsTopic ? '' : (effectiveTopic ? ' (local fallback)' : '');
+    var topicSuffix = ens.hcsTopic ? '' : (effectiveTopic ? '(local fallback)' : '');
     var effectiveEndpoint = ens.endpointWeb || ((bootstrap.publicBaseUrl || '') + '/v1/integrity/HBAR');
-    var endpointSuffix = ens.endpointWeb ? '' : ' (local fallback)';
+    var endpointSuffix = ens.endpointWeb ? '' : '(local fallback)';
+    var effectiveMcp = ens.endpointMcp || ((bootstrap.publicBaseUrl || '') + '/mcp');
+    var mcpSuffix = ens.endpointMcp ? '' : '(local fallback)';
 
     var rows = [
       ['ENS name', '<span class="mono">' + esc(ens.name) + '</span> (Sepolia ENSv2)'],
-      ['Referee signer (coin 60)', effectiveSigner ? '<span class="mono" title="' + esc(effectiveSigner) + '">' + esc(shortHex(effectiveSigner, 12, 8)) + '</span>' + esc(signerSuffix) : 'Unconfigured'],
-      ['Trader Hedera EVM', ens.hederaAccountEvm ? '<span class="mono" title="' + esc(ens.hederaAccountEvm) + '">' + esc(shortHex(ens.hederaAccountEvm, 12, 8)) + '</span>' : (bootstrap.traderAccountId ? '<span class="mono">' + esc(bootstrap.traderAccountId) + '</span> (local fallback)' : 'Not set')],
-      ['Paid x402 endpoint', '<span class="mono">' + esc(effectiveEndpoint) + '</span>' + esc(endpointSuffix)],
-      ['MCP endpoint', ens.endpointMcp ? '<span class="mono">' + esc(ens.endpointMcp) + '</span>' : '<span class="mono">' + esc((bootstrap.publicBaseUrl || '') + '/mcp') + '</span> (local fallback)'],
-      ['HCS ledger topic', effectiveTopic ? '<span class="mono">' + esc(effectiveTopic) + '</span>' + esc(topicSuffix) : 'Not set'],
-      ['ERC-8004 link', ens.agentRegistration ? '<span class="mono">' + esc(ens.agentRegistration) + '</span>' : 'Pending testnet registration'],
+      [
+        'Referee signer (coin 60)',
+        effectiveSigner
+          ? renderMonoCopyRow(effectiveSigner, effectiveSigner, 'Copy referee signer address', signerSuffix)
+          : 'Unconfigured',
+      ],
+      [
+        'Trader Hedera EVM',
+        ens.hederaAccountEvm
+          ? renderMonoCopyRow(ens.hederaAccountEvm, ens.hederaAccountEvm, 'Copy trader EVM address', '')
+          : (bootstrap.traderAccountId
+            ? renderMonoCopyRow(bootstrap.traderAccountId, bootstrap.traderAccountId, 'Copy trader account ID', '(local fallback)')
+            : 'Not set'),
+      ],
+      ['Paid x402 endpoint', renderMonoCopyRow(effectiveEndpoint, effectiveEndpoint, 'Copy x402 endpoint URL', endpointSuffix)],
+      ['MCP endpoint', renderMonoCopyRow(effectiveMcp, effectiveMcp, 'Copy MCP endpoint URL', mcpSuffix)],
+      [
+        'HCS ledger topic',
+        effectiveTopic
+          ? renderMonoCopyRow(effectiveTopic, effectiveTopic, 'Copy HCS topic ID', topicSuffix)
+          : 'Not set',
+      ],
+      [
+        'ERC-8004 link',
+        ens.agentRegistration
+          ? renderMonoCopyRow(ens.agentRegistration, ens.agentRegistration, 'Copy ERC-8004 registration link', '')
+          : 'Pending testnet registration',
+      ],
       ['Payment preference', ens.paymentPreference ? esc(ens.paymentPreference) : 'USDC 0.0.456858 on Hedera mainnet'],
       ['Live agent status', ens.agentStatus ? '<span class="badge">' + esc(ens.agentStatus) + '</span>' : 'Not written yet'],
       ['Agent context', ens.agentContext ? esc(ens.agentContext) : 'Price referee for AI agents on Hedera'],
@@ -206,13 +507,17 @@ export function buildClientScript(): string {
       '<div class="sub-heading-row"><h3 class="sub-heading">Fleet subtree</h3></div>' +
       '<div class="fleet-grid">' +
         '<div class="fleet-node">' +
-          '<div class="fleet-node-name mono">' + esc(ref.name) + '</div>' +
-          '<div class="fleet-node-meta">Signer: <span class="mono">' + esc(ref.ethAddress ? shortHex(ref.ethAddress, 10, 6) : 'Unregistered') + '</span></div>' +
+          '<div class="fleet-node-name mono" title="' + esc(ref.name) + '">' + esc(ref.name) + '</div>' +
+          '<div class="fleet-node-meta">Signer: ' +
+            (ref.ethAddress ? renderMonoCopyRow(shortHex(ref.ethAddress, 10, 6), ref.ethAddress, 'Copy referee subname signer', '') : '<span class="mono">Unregistered</span>') +
+          '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(ref.status || 'Not set') + '</span></div>' +
         '</div>' +
         '<div class="fleet-node">' +
-          '<div class="fleet-node-name mono">' + esc(trd.name) + '</div>' +
-          '<div class="fleet-node-meta">Hedera EVM: <span class="mono">' + esc(trd.hederaAddress ? shortHex(trd.hederaAddress, 10, 6) : 'Unregistered') + '</span></div>' +
+          '<div class="fleet-node-name mono" title="' + esc(trd.name) + '">' + esc(trd.name) + '</div>' +
+          '<div class="fleet-node-meta">Hedera EVM: ' +
+            (trd.hederaAddress ? renderMonoCopyRow(shortHex(trd.hederaAddress, 10, 6), trd.hederaAddress, 'Copy trader subname EVM address', '') : '<span class="mono">Unregistered</span>') +
+          '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(trd.status || 'Not set') + '</span></div>' +
         '</div>' +
       '</div>';
@@ -226,20 +531,123 @@ export function buildClientScript(): string {
     pulseReveal(container);
   }
 
-  /* Render Hero: Verdict Seal + Vernier Divergence Ruler */
-  function renderHeroSnapshot(snap) {
+  /* Update Gauge & Verdict Display (live reading OR Calibration Inspector preview) */
+  function applyGaugeDisplay(opts) {
     var seal = $('verdict-seal');
     var word = $('verdict-word');
     var reason = $('verdict-reason');
     var summary = $('verdict-summary');
+    var previewTag = $('calibration-preview-tag');
 
-    var statusKey = snap.status || 'halt';
+    var statusKey = opts.statusKey || 'halt';
     if (seal) seal.dataset.status = statusKey;
-    if (word) word.textContent = statusKey.toUpperCase();
-    if (reason) reason.textContent = snap.reason || 'UNKNOWN';
-    if (summary) summary.textContent = REASON_COPY[snap.reason] || 'Calibration reading loaded from signed snapshot.';
+    if (word) word.textContent = opts.word || statusKey.toUpperCase();
+    if (reason) reason.textContent = opts.reason || 'UNKNOWN';
+    if (summary) summary.textContent = opts.summary || 'Calibration reading loaded from signed snapshot.';
+    if (previewTag) {
+      if (opts.isPreview) {
+        previewTag.removeAttribute('hidden');
+      } else {
+        previewTag.setAttribute('hidden', '');
+      }
+    }
 
-    // Source price matrix
+    var gapPrimary = Number(opts.gapOraclePool || 0);
+    var primaryGapEl = $('ruler-primary-gap');
+    renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
+
+    var pctPrimary = Math.max(0, Math.min(100, (gapPrimary / 300) * 100));
+    var needleStatus = opts.needleStatus || statusKey;
+
+    var primaryNeedle = $('ruler-needle-primary');
+    if (primaryNeedle) {
+      primaryNeedle.dataset.status = needleStatus;
+      primaryNeedle.style.transform = 'translateX(' + pctPrimary.toFixed(2) + '%)';
+    }
+
+    var activeFill = $('ruler-active-fill');
+    if (activeFill) {
+      activeFill.dataset.status = needleStatus;
+      activeFill.style.transform = 'scaleX(' + (pctPrimary / 100).toFixed(4) + ')';
+    }
+
+    var headroomPct = Math.max(10, Math.min(90, pctPrimary));
+    var carrier = $('ruler-headroom-carrier');
+    var pill = $('ruler-headroom-pill');
+    if (carrier) {
+      carrier.style.setProperty('--headroom-p', headroomPct.toFixed(2));
+    }
+    if (pill) {
+      pill.dataset.status = needleStatus;
+      if (gapPrimary <= 150) {
+        pill.textContent = (150 - gapPrimary) + ' bps under guard cutoff';
+      } else {
+        pill.textContent = (gapPrimary - 150) + ' bps over guard cutoff';
+      }
+    }
+
+    var primaryLegend = $('legend-primary-gap');
+    if (primaryLegend) {
+      primaryLegend.textContent = (opts.isPreview ? 'Calibration preview gap: ' : 'Chainlink vs 30m TWAP: ') + gapPrimary + ' bps';
+    }
+  }
+
+  function applyCalibrationPreset(presetKey) {
+    state.calibrationPreset = presetKey;
+    var seg = $('calibration-segmented');
+    var idx = presetKey === 'live' ? 0 : (presetKey === '120' ? 1 : (presetKey === '180' ? 2 : 3));
+    setSegmentedIndex(seg, idx, 'aria-pressed');
+
+    if (presetKey === 'live') {
+      if (state.snapshot) {
+        var snap = state.snapshot;
+        var gapOraclePool = snap.gapBps ? Number(snap.gapBps.oraclePool) : 0;
+        var liveStatus = snap.status || 'halt';
+        applyGaugeDisplay({
+          statusKey: liveStatus,
+          needleStatus: gapOraclePool > 150 ? 'halt' : liveStatus,
+          word: liveStatus.toUpperCase(),
+          reason: snap.reason || 'UNKNOWN',
+          summary: REASON_COPY[snap.reason] || 'Calibration reading loaded from signed snapshot.',
+          gapOraclePool: gapOraclePool,
+          isPreview: false,
+        });
+      }
+      return;
+    }
+
+    var preset = CALIBRATION_PRESETS[presetKey];
+    if (!preset) return;
+    applyGaugeDisplay({
+      statusKey: preset.status,
+      needleStatus: preset.gapBps > 150 ? 'halt' : preset.status,
+      word: preset.word,
+      reason: preset.reason,
+      summary: preset.summary,
+      gapOraclePool: preset.gapBps,
+      isPreview: true,
+    });
+  }
+
+  /* Render Hero: Verdict Seal + Vernier Divergence Ruler */
+  function renderHeroSnapshot(snap) {
+    var statusKey = snap.status || 'halt';
+    var gapOraclePool = snap.gapBps ? Number(snap.gapBps.oraclePool) : 0;
+    var gapOracleThird = snap.gapBps && snap.gapBps.oracleThird != null ? Number(snap.gapBps.oracleThird) : null;
+
+    if (state.calibrationPreset === 'live') {
+      applyGaugeDisplay({
+        statusKey: statusKey,
+        needleStatus: gapOraclePool > 150 ? 'halt' : statusKey,
+        word: statusKey.toUpperCase(),
+        reason: snap.reason || 'UNKNOWN',
+        summary: REASON_COPY[snap.reason] || 'Calibration reading loaded from signed snapshot.',
+        gapOraclePool: gapOraclePool,
+        isPreview: false,
+      });
+    }
+
+    // Source price matrix with NumberFlow rolling digits
     var clPrice = $('price-chainlink');
     var clMeta = $('meta-chainlink');
     var poolPrice = $('price-twap');
@@ -247,37 +655,25 @@ export function buildClientScript(): string {
     var thirdPrice = $('price-third');
     var thirdMeta = $('meta-third');
 
-    if (clPrice) clPrice.textContent = fmtPrice(snap.oracle && snap.oracle.priceUsdc);
+    renderRollingNumber(clPrice, fmtPrice(snap.oracle && snap.oracle.priceUsdc));
     if (clMeta && snap.oracle && snap.oracle.hbarUsd) {
       clMeta.textContent = 'HBAR/USD updated ' + fmtAge(snap.oracle.hbarUsd.updatedAt) + ', USDC/USD ' + fmtAge(snap.oracle.usdcUsd && snap.oracle.usdcUsd.updatedAt);
     }
 
-    if (poolPrice) poolPrice.textContent = fmtPrice(snap.pool && snap.pool.twap);
+    renderRollingNumber(poolPrice, fmtPrice(snap.pool && snap.pool.twap));
     if (poolMeta && snap.pool) {
       poolMeta.textContent = 'Pool ' + snap.pool.id + ', slot0 spot ' + fmtPrice(snap.pool.spot);
     }
 
     if (snap.third && snap.third.price) {
-      if (thirdPrice) thirdPrice.textContent = fmtPrice(snap.third.price);
+      renderRollingNumber(thirdPrice, fmtPrice(snap.third.price));
       if (thirdMeta) thirdMeta.textContent = snap.third.source + ' pair ' + snap.third.pairId + ', ' + fmtAge(snap.third.time);
     } else {
-      if (thirdPrice) thirdPrice.textContent = 'Inactive';
+      renderRollingNumber(thirdPrice, 'Inactive');
       if (thirdMeta) thirdMeta.textContent = 'Running in verified 2-source mode';
     }
 
-    // Divergence ruler (0 - 300 bps clamped scale)
-    var gapOraclePool = snap.gapBps ? Number(snap.gapBps.oraclePool) : 0;
-    var gapOracleThird = snap.gapBps && snap.gapBps.oracleThird != null ? Number(snap.gapBps.oracleThird) : null;
-    var primaryGapEl = $('ruler-primary-gap');
-    if (primaryGapEl) primaryGapEl.textContent = gapOraclePool + ' bps';
-
-    var pctPrimary = Math.max(0, Math.min(100, (gapOraclePool / 300) * 100));
-    var primaryNeedle = $('ruler-needle-primary');
-    if (primaryNeedle) {
-      primaryNeedle.dataset.status = statusKey;
-      primaryNeedle.style.transform = 'translateX(' + pctPrimary.toFixed(2) + '%)';
-    }
-
+    // Secondary Supra needle on ruler
     var secondaryNeedle = $('ruler-needle-secondary');
     var secondaryLegend = $('legend-third-gap');
     if (secondaryNeedle) {
@@ -292,24 +688,22 @@ export function buildClientScript(): string {
       }
     }
 
-    var primaryLegend = $('legend-primary-gap');
-    if (primaryLegend) primaryLegend.textContent = 'Chainlink vs 30m TWAP: ' + gapOraclePool + ' bps';
-
-    // Telemetry strip
+    // Telemetry strip & /r/:id banner block
     var elId = $('meta-snapshot-id');
     var elBlock = $('meta-block');
     var elWindow = $('meta-window');
     var elTs = $('meta-ts');
+    var bannerBlock = $('banner-replay-block');
     if (elId) elId.textContent = snap.id || 'N/A';
     if (elBlock) elBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
+    if (bannerBlock) bannerBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
     if (elWindow) elWindow.textContent = snap.pool ? (snap.pool.windowSec + 's TWAP') : '1800s TWAP';
     if (elTs) elTs.textContent = fmtTime(snap.ts);
 
-    pulseReveal(seal);
     renderProofPanel(snap);
   }
 
-  /* Render Panel 2: Cryptographic Proof & Shareable Replay */
+  /* Render Panel: Cryptographic Proof & Shareable Replay */
   function renderProofPanel(snap) {
     var proofMeta = $('proof-meta');
     var replayBtn = $('replay-btn');
@@ -348,10 +742,26 @@ export function buildClientScript(): string {
       '<dl class="kv-list">' +
         '<div class="kv-row"><dt>Snapshot ID</dt><dd class="mono">' + esc(snap.id) + (snap.historical ? ' (5-minute preview)' : '') + '</dd></div>' +
         '<div class="kv-row"><dt>Mirror Node block</dt><dd class="mono">' + esc(snap.pool ? snap.pool.block : 'N/A') + '</dd></div>' +
-        '<div class="kv-row"><dt>EIP-712 digest</dt><dd class="mono" title="' + esc(snap.digest) + '">' + esc(shortHex(snap.digest, 16, 12)) + '</dd></div>' +
-        '<div class="kv-row"><dt>Snapshot signer</dt><dd class="mono" title="' + esc(snap.signer) + '">' + esc(shortHex(snap.signer, 12, 8)) + '</dd></div>' +
+        '<div class="kv-row"><dt>EIP-712 digest</dt><dd>' + renderMonoCopyRow(shortHex(snap.digest, 16, 12), snap.digest, 'Copy EIP-712 digest', '') + '</dd></div>' +
+        '<div class="kv-row"><dt>Snapshot signer</dt><dd>' + renderMonoCopyRow(shortHex(snap.signer, 12, 8), snap.signer, 'Copy snapshot signer address', '') + '</dd></div>' +
         '<div class="kv-row"><dt>Signer check</dt><dd>' + signerMatchHtml + '</dd></div>' +
       '</dl>';
+  }
+
+  /* 4-Step Live Verification Stepper Builder */
+  function buildReplayStepperHtml(steps) {
+    return (
+      '<div class="replay-stepper" role="list" aria-label="Historical replay verification steps">' +
+        steps.map(function (st) {
+          return (
+            '<div class="replay-step" role="listitem" data-state="' + esc(st.state) + '">' +
+              '<span class="replay-step-title">' + esc(st.title) + '</span>' +
+              '<span class="replay-step-meta mono" title="' + esc(st.meta) + '">' + esc(st.meta) + '</span>' +
+            '</div>'
+          );
+        }).join('') +
+      '</div>'
+    );
   }
 
   /* Execute 1-click historical replay at snapshot block */
@@ -362,10 +772,18 @@ export function buildClientScript(): string {
 
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Replaying...';
+      var btnLbl = btn.querySelector('.btn-label');
+      if (btnLbl) btnLbl.textContent = 'Replaying...';
     }
     if (out) {
-      out.innerHTML = '<div class="notice">Querying Hedera Mirror Node historical state at snapshot block...</div>';
+      out.innerHTML =
+        buildReplayStepperHtml([
+          { title: '1. EIP-712 digest & signer', state: 'running', meta: 'Recovering signer' },
+          { title: '2. Mirror Node block read', state: 'running', meta: 'Reading block state' },
+          { title: '3. Cross-rate & TWAP recompute', state: 'pending', meta: 'Awaiting block reads' },
+          { title: '4. Verdict match', state: 'pending', meta: 'Awaiting recompute' },
+        ]) +
+        '<div class="notice">Querying Hedera Mirror Node historical state at snapshot block...</div>';
     }
 
     try {
@@ -378,13 +796,21 @@ export function buildClientScript(): string {
       return result;
     } catch (err) {
       if (out) {
-        out.innerHTML = '<div class="notice notice-halt">Replay failed: ' + esc(err.message) + '</div>';
+        out.innerHTML =
+          buildReplayStepperHtml([
+            { title: '1. EIP-712 digest & signer', state: 'fail', meta: 'Aborted' },
+            { title: '2. Mirror Node block read', state: 'fail', meta: err.message },
+            { title: '3. Cross-rate & TWAP recompute', state: 'fail', meta: 'Skipped' },
+            { title: '4. Verdict match', state: 'fail', meta: 'Failed' },
+          ]) +
+          '<div class="notice notice-halt">Replay failed: ' + esc(err.message) + '</div>';
       }
       return null;
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = 'Replay at block';
+        var restoreLbl = btn.querySelector('.btn-label');
+        if (restoreLbl) restoreLbl.textContent = 'Replay at block';
       }
     }
   }
@@ -401,7 +827,36 @@ export function buildClientScript(): string {
     var signedOracle = snap && snap.oracle ? snap.oracle.priceUsdc : 'N/A';
     var signedTwap = snap && snap.pool ? snap.pool.twap : 'N/A';
 
+    var sigStepPass = Boolean(res.signatureValid) && (res.signerMatchesExpected !== false);
+    var blockStepPass = res.replayedOraclePriceUsdc != null;
+    var recomputeStepPass = res.replayedOraclePriceUsdc != null && res.replayedTwapPriceUsdc != null && res.replayedGapOraclePoolBps != null;
+    var matchStepPass = Boolean(res.verified);
+
+    var stepperHtml = buildReplayStepperHtml([
+      {
+        title: '1. EIP-712 digest & signer',
+        state: sigStepPass ? 'pass' : 'fail',
+        meta: sigStepPass ? shortHex(res.recoveredSigner, 8, 6) : 'Signer mismatch',
+      },
+      {
+        title: '2. Mirror Node block read',
+        state: blockStepPass ? 'pass' : 'fail',
+        meta: 'Block ' + String(res.block || 'N/A'),
+      },
+      {
+        title: '3. Cross-rate & TWAP recompute',
+        state: recomputeStepPass ? 'pass' : 'fail',
+        meta: recomputeStepPass ? (res.replayedGapOraclePoolBps + ' bps recomputed') : 'Read unavailable',
+      },
+      {
+        title: '4. Verdict match',
+        state: matchStepPass ? 'pass' : 'fail',
+        meta: matchStepPass ? ('Delta ' + (res.gapDeltaBps != null ? res.gapDeltaBps : 0) + ' bps') : 'Diverged',
+      },
+    ]);
+
     var html =
+      stepperHtml +
       '<div class="notice ' + bannerClass + '">' + esc(bannerText) + '</div>' +
       '<div class="data-table-wrap">' +
         '<table class="data-table">' +
@@ -421,6 +876,32 @@ export function buildClientScript(): string {
   }
 
   /* Execute Test-a-Trade Guard Simulator */
+  function getLiveHbarPrice() {
+    if (state.snapshot && state.snapshot.pool && state.snapshot.pool.spot) {
+      var spot = Number(state.snapshot.pool.spot);
+      if (Number.isFinite(spot) && spot > 0) return spot;
+    }
+    if (state.snapshot && state.snapshot.oracle && state.snapshot.oracle.priceUsdc) {
+      var oracle = Number(state.snapshot.oracle.priceUsdc);
+      if (Number.isFinite(oracle) && oracle > 0) return oracle;
+    }
+    return 0.05;
+  }
+
+  function computePresetInputAmount(usd, sellHbar) {
+    if (!sellHbar) return usd;
+    var price = getLiveHbarPrice();
+    return Math.max(0.01, Math.round((usd / price) * 100) / 100);
+  }
+
+  function syncPresetChipsUi() {
+    var chips = document.querySelectorAll('.preset-chip[data-usd]');
+    for (var i = 0; i < chips.length; i++) {
+      var chipUsd = Number(chips[i].getAttribute('data-usd'));
+      chips[i].setAttribute('aria-pressed', String(state.activePresetUsd === chipUsd));
+    }
+  }
+
   async function runTradeSimulation(sellHbar, amountIn) {
     var out = $('sim-result');
     var btn = $('sim-submit');
@@ -453,6 +934,21 @@ export function buildClientScript(): string {
     }
   }
 
+  function computeRatio(rawStr, expStr) {
+    try {
+      var num = BigInt(rawStr || '0');
+      var den = BigInt(expStr || '0');
+      if (den <= 0n || num <= 0n) return 0;
+      var scaled = Number((num * 10000n) / den) / 10000;
+      return Math.max(0.02, Math.min(1.0, scaled));
+    } catch (_e) {
+      var nf = Number(rawStr || 0);
+      var df = Number(expStr || 0);
+      if (!Number.isFinite(nf) || !Number.isFinite(df) || df <= 0) return 0;
+      return Math.max(0.02, Math.min(1.0, nf / df));
+    }
+  }
+
   function renderSimulationResult(r) {
     var out = $('sim-result');
     if (!out) return;
@@ -470,61 +966,137 @@ export function buildClientScript(): string {
 
     var decisionKey = r.wouldGuardPass ? 'allow' : 'revert';
     var decisionWord = r.wouldGuardPass ? 'ALLOW' : 'REVERT';
+    var decisionIcon = r.wouldGuardPass ? SHIELD_ALLOW_SVG : SHIELD_REVERT_SVG;
     var reasonText = r.wouldGuardPass
       ? 'Within ' + r.maxGapBps + ' bps guard band and $' + r.maxTradeUsd + ' trade cap.'
       : (r.blockReason || ('Blocked by guard policy (' + r.reason + ')'));
 
-    out.innerHTML =
-      '<div class="decision-stamp" data-decision="' + decisionKey + '">' +
-        '<span class="decision-stamp-label">' + decisionWord + '</span>' +
-        '<span class="decision-stamp-reason">' + esc(reasonText) + '</span>' +
-      '</div>' +
-      '<div class="data-table-wrap">' +
-        '<table class="data-table">' +
-          '<tbody>' +
-            '<tr><td>Input trade</td><td class="num mono">' + esc(r.amountInHuman) + ' ' + inUnit + ' (' + esc(fmtUsd(r.tradeValueUsd)) + ')</td></tr>' +
-            '<tr><td>Gap vs guard limit</td><td class="num mono">' + esc(r.gapBps) + ' / ' + esc(r.maxGapBps) + ' bps</td></tr>' +
-            '<tr><td>Spot expected output</td><td class="num mono">' + esc(r.expectedOutHuman) + ' ' + outUnit + '</td></tr>' +
-            '<tr><td>Spot slippage floor (minOutQuote)</td><td class="num mono">' + esc(fmtRaw(r.minOutQuoteRaw)) + '</td></tr>' +
-            '<tr><td>Oracle floor (Chainlink -1.3%)</td><td class="num mono">' + esc(fmtRaw(r.oracleFloorRaw)) + '</td></tr>' +
-            '<tr class="highlight-row"><td>Effective floor max(quote, oracle)</td><td class="num mono">' + esc(r.effectiveMinOutHuman) + ' ' + outUnit + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>';
+    var qRatio = computeRatio(r.minOutQuoteRaw, r.expectedOutRaw);
+    var oRatio = computeRatio(r.oracleFloorRaw, r.expectedOutRaw);
+    var eRatio = computeRatio(r.effectiveMinOutRaw, r.expectedOutRaw);
+    var oracleBinds = false;
+    try {
+      oracleBinds = BigInt(r.oracleFloorRaw || '0') > BigInt(r.minOutQuoteRaw || '0');
+    } catch (_e) {}
 
-    pulseReveal(out);
+    var expectedText = r.expectedOutHuman + ' ' + outUnit;
+    var effectiveText = r.effectiveMinOutHuman + ' ' + outUnit;
+    var tradeUsdText = fmtUsd(r.tradeValueUsd);
+    var gapText = r.gapBps + ' / ' + r.maxGapBps + ' bps';
+
+    if (!out.querySelector('.sim-live-shell')) {
+      out.innerHTML =
+        '<div class="sim-live-shell">' +
+          '<div id="sim-decision-stamp" class="decision-stamp" data-decision="' + decisionKey + '">' +
+            '<span class="decision-stamp-head">' + decisionIcon + '<span id="sim-decision-label" class="decision-stamp-label">' + decisionWord + '</span></span>' +
+            '<span id="sim-decision-reason" class="decision-stamp-reason">' + esc(reasonText) + '</span>' +
+          '</div>' +
+          '<div class="floor-compare" aria-label="Guard floor comparison">' +
+            '<div class="floor-compare-head">' +
+              '<span>Guard floor comparison</span>' +
+              '<span id="floor-binding-badge" class="badge">' + (oracleBinds ? 'Oracle floor binds' : 'Quote floor binds') + '</span>' +
+            '</div>' +
+            '<div class="floor-bar-row">' +
+              '<span class="floor-bar-label">Spot expected</span>' +
+              '<div class="floor-bar-track"><div id="bar-spot" class="floor-bar-fill" data-role="spot" style="transform: scaleX(1);"></div></div>' +
+              '<span class="floor-bar-pct mono">100.0%</span>' +
+            '</div>' +
+            '<div class="floor-bar-row' + (oracleBinds ? '' : ' is-binding') + '" id="bar-row-quote">' +
+              '<span class="floor-bar-label">minOutQuote</span>' +
+              '<div class="floor-bar-track"><div id="bar-quote" class="floor-bar-fill" data-role="quote" style="transform: scaleX(' + qRatio.toFixed(4) + ');"></div></div>' +
+              '<span id="bar-pct-quote" class="floor-bar-pct mono">' + (qRatio * 100).toFixed(1) + '%</span>' +
+            '</div>' +
+            '<div class="floor-bar-row' + (oracleBinds ? ' is-binding' : '') + '" id="bar-row-oracle">' +
+              '<span class="floor-bar-label">Oracle -1.3%</span>' +
+              '<div class="floor-bar-track"><div id="bar-oracle" class="floor-bar-fill" data-role="oracle" style="transform: scaleX(' + oRatio.toFixed(4) + ');"></div></div>' +
+              '<span id="bar-pct-oracle" class="floor-bar-pct mono">' + (oRatio * 100).toFixed(1) + '%</span>' +
+            '</div>' +
+            '<div class="floor-bar-row is-binding">' +
+              '<span class="floor-bar-label">Effective max</span>' +
+              '<div class="floor-bar-track"><div id="bar-effective" class="floor-bar-fill" data-role="effective" style="transform: scaleX(' + eRatio.toFixed(4) + ');"></div></div>' +
+              '<span id="bar-pct-effective" class="floor-bar-pct mono">' + (eRatio * 100).toFixed(1) + '%</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="data-table-wrap">' +
+            '<table class="data-table">' +
+              '<tbody>' +
+                '<tr><td>Input trade</td><td class="num mono"><span id="sim-in-human">' + esc(r.amountInHuman + ' ' + inUnit) + '</span> (<span id="sim-trade-usd">' + esc(tradeUsdText) + '</span>)</td></tr>' +
+                '<tr><td>Gap vs guard limit</td><td id="sim-gap-val" class="num mono">' + esc(gapText) + '</td></tr>' +
+                '<tr><td>Spot expected output</td><td id="sim-expected-out" class="num mono">' + esc(expectedText) + '</td></tr>' +
+                '<tr><td>Spot slippage floor (minOutQuote)</td><td id="sim-quote-floor" class="num mono">' + esc(fmtRaw(r.minOutQuoteRaw)) + '</td></tr>' +
+                '<tr><td>Oracle floor (Chainlink -1.3%)</td><td id="sim-oracle-floor" class="num mono">' + esc(fmtRaw(r.oracleFloorRaw)) + '</td></tr>' +
+                '<tr class="highlight-row"><td>Effective floor max(quote, oracle)</td><td id="sim-effective-floor" class="num mono">' + esc(effectiveText) + '</td></tr>' +
+              '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</div>';
+    } else {
+      var stamp = $('sim-decision-stamp');
+      var stampHead = stamp ? stamp.querySelector('.decision-stamp-head') : null;
+      var stampReason = $('sim-decision-reason');
+      if (stamp) stamp.dataset.decision = decisionKey;
+      if (stampHead) stampHead.innerHTML = decisionIcon + '<span id="sim-decision-label" class="decision-stamp-label">' + decisionWord + '</span>';
+      if (stampReason) stampReason.textContent = reasonText;
+
+      var bindBadge = $('floor-binding-badge');
+      if (bindBadge) bindBadge.textContent = oracleBinds ? 'Oracle floor binds' : 'Quote floor binds';
+
+      var rowQ = $('bar-row-quote');
+      var rowO = $('bar-row-oracle');
+      if (rowQ) rowQ.classList.toggle('is-binding', !oracleBinds);
+      if (rowO) rowO.classList.toggle('is-binding', oracleBinds);
+
+      var barQ = $('bar-quote');
+      var barO = $('bar-oracle');
+      var barE = $('bar-effective');
+      if (barQ) barQ.style.transform = 'scaleX(' + qRatio.toFixed(4) + ')';
+      if (barO) barO.style.transform = 'scaleX(' + oRatio.toFixed(4) + ')';
+      if (barE) barE.style.transform = 'scaleX(' + eRatio.toFixed(4) + ')';
+
+      var pctQ = $('bar-pct-quote');
+      var pctO = $('bar-pct-oracle');
+      var pctE = $('bar-pct-effective');
+      if (pctQ) pctQ.textContent = (qRatio * 100).toFixed(1) + '%';
+      if (pctO) pctO.textContent = (oRatio * 100).toFixed(1) + '%';
+      if (pctE) pctE.textContent = (eRatio * 100).toFixed(1) + '%';
+
+      var inHumanEl = $('sim-in-human');
+      var quoteFloorEl = $('sim-quote-floor');
+      var oracleFloorEl = $('sim-oracle-floor');
+      if (inHumanEl) inHumanEl.textContent = r.amountInHuman + ' ' + inUnit;
+      if (quoteFloorEl) quoteFloorEl.textContent = fmtRaw(r.minOutQuoteRaw);
+      if (oracleFloorEl) oracleFloorEl.textContent = fmtRaw(r.oracleFloorRaw);
+    }
+
+    renderRollingNumber($('sim-trade-usd'), tradeUsdText);
+    renderRollingNumber($('sim-gap-val'), gapText);
+    renderRollingNumber($('sim-expected-out'), expectedText);
+    renderRollingNumber($('sim-effective-floor'), effectiveText);
+
+    pulseReveal($('sim-decision-stamp'));
   }
 
-  /* Render Panel 4: Clearinghouse Books & Shadow Decisions */
+  /* Render Panel: Clearinghouse Books & Shadow Decisions */
   function renderLedger(ledger) {
     state.ledger = ledger;
-    var booksEl = $('books-summary');
     var linksEl = $('ledger-links');
     var eventsEl = $('hcs-events-body');
 
-    if (booksEl) {
-      booksEl.innerHTML =
-        '<div class="book-stat">' +
-          '<span class="cell-label">Revenue</span>' +
-          '<span class="book-stat-value mono">' + esc(fmtUsd(ledger.revenueUsd)) + '</span>' +
-          '<span class="book-stat-sub">External: <span class="mono">' + esc(fmtUsd(ledger.externalRevenueUsd)) + '</span> (' + esc(ledger.externalPaymentCount) + ' paid)</span>' +
-        '</div>' +
-        '<div class="book-stat">' +
-          '<span class="cell-label">Costs</span>' +
-          '<span class="book-stat-value mono">' + esc(fmtUsd(ledger.costUsd)) + '</span>' +
-          '<span class="book-stat-sub">Bought inputs and fees</span>' +
-        '</div>' +
-        '<div class="book-stat">' +
-          '<span class="cell-label">Net</span>' +
-          '<span class="book-stat-value mono">' + esc(fmtUsd(ledger.netUsd)) + '</span>' +
-          '<span class="book-stat-sub">Total sales: ' + esc(ledger.totalPaymentCount) + '</span>' +
-        '</div>' +
-        '<div class="book-stat">' +
-          '<span class="cell-label">Runway</span>' +
-          '<span class="book-stat-value mono">' + esc(ledger.runwayDays != null ? (Number(ledger.runwayDays).toFixed(1) + ' d') : 'Tracking') + '</span>' +
-          '<span class="book-stat-sub">Operating balance horizon</span>' +
-        '</div>';
+    renderRollingNumber($('book-rev-val'), fmtUsd(ledger.revenueUsd));
+    var revSub = $('book-rev-sub');
+    if (revSub) {
+      revSub.innerHTML = 'External: <span class="mono">' + esc(fmtUsd(ledger.externalRevenueUsd)) + '</span> (' + esc(ledger.externalPaymentCount) + ' paid)';
     }
+
+    renderRollingNumber($('book-cost-val'), fmtUsd(ledger.costUsd));
+    renderRollingNumber($('book-net-val'), fmtUsd(ledger.netUsd));
+    var netSub = $('book-net-sub');
+    if (netSub) netSub.textContent = 'Total sales: ' + String(ledger.totalPaymentCount);
+
+    renderRollingNumber(
+      $('book-runway-val'),
+      ledger.runwayDays != null ? (Number(ledger.runwayDays).toFixed(1) + ' d') : 'Tracking',
+    );
 
     if (linksEl) {
       var parts = [];
@@ -543,7 +1115,16 @@ export function buildClientScript(): string {
     if (eventsEl) {
       var events = ledger.recentEvents || [];
       if (events.length === 0) {
-        eventsEl.innerHTML = '<tr><td colspan="5" class="plate-note">No HCS ledger entries yet. Sales, costs, trades, and hourly heartbeats appear here automatically.</td></tr>';
+        eventsEl.innerHTML =
+          '<tr><td colspan="5">' +
+            '<div class="empty-state-box">' +
+              '<span class="empty-state-dot" aria-hidden="true"></span>' +
+              '<div>' +
+                '<span class="empty-state-title">Awaiting first HCS ledger entry</span>' +
+                '<span class="empty-state-sub">Publishes rev, cost, decision, and hourly beat records automatically.</span>' +
+              '</div>' +
+            '</div>' +
+          '</td></tr>';
       } else {
         eventsEl.innerHTML = events.slice(0, 20).map(function (ev) {
           var badgeClass = ev.type === 'rev' ? 'badge-ok' : (ev.type === 'cost' ? 'badge-warn' : '');
@@ -584,7 +1165,20 @@ export function buildClientScript(): string {
       : all;
 
     if (list.length === 0) {
-      body.innerHTML = '<tr><td colspan="5" class="plate-note">No shadow decisions recorded yet. Each 5-minute cycle logs proposed and clamped actions, holds included.</td></tr>';
+      var title = state.shadowTradesOnly ? 'No executed trades in recent cycles' : 'Awaiting first 5-minute shadow cycle';
+      var sub = state.shadowTradesOnly
+        ? 'Switch back to All cycles to inspect hold evaluations and policy clamps.'
+        : 'Each 5-minute cycle logs proposed actions, clamps, and holds.';
+      body.innerHTML =
+        '<tr><td colspan="5">' +
+          '<div class="empty-state-box">' +
+            '<span class="empty-state-dot" aria-hidden="true"></span>' +
+            '<div>' +
+              '<span class="empty-state-title">' + esc(title) + '</span>' +
+              '<span class="empty-state-sub">' + esc(sub) + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</td></tr>';
       return;
     }
 
@@ -606,9 +1200,89 @@ export function buildClientScript(): string {
     }).join('');
   }
 
-  /* Orchestration: start from ENS name -> preview/target snapshot -> ledger -> default sim */
-  async function loadFromEnsName(name) {
+  /* Integrate Assay Snippet Builder */
+  function buildIntegrationSnippet(tabKey) {
+    var base = (bootstrap.publicBaseUrl || window.location.origin || 'https://assay.assayhbar.com').replace(/\\/+$/, '');
+    var net = bootstrap.network || 'mainnet';
+    var cid = bootstrap.chainId || (net === 'testnet' ? 296 : 295);
+    var signer = getExpectedSigner() || '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd';
+
+    if (tabKey === 'x402') {
+      return [
+        "import { createHederaX402Fetch } from './src/x402/buyer.js';",
+        "import { verifySnapshotSignature } from './src/snapshot/signer.js';",
+        '',
+        'const fetch402 = createHederaX402Fetch({',
+        '  accountId: process.env.HEDERA_ACCOUNT_ID,',
+        '  privateKey: process.env.HEDERA_PRIVATE_KEY,',
+        "  network: '" + net + "',",
+        '  maxAmountUsdcRaw: 50_000n,',
+        '});',
+        "const res = await fetch402('" + base + "/v1/integrity/HBAR');",
+        'const snapshot = await res.json();',
+        "const check = await verifySnapshotSignature(snapshot, '" + signer + "', " + cid + ');',
+        "if (!res.ok || !check.valid || snapshot.status !== 'ok') {",
+        "  throw new Error('Assay blocked: ' + (snapshot.status || res.status));",
+        '}',
+      ].join('\\n');
+    }
+
+    if (tabKey === 'plugin') {
+      return [
+        "import { HederaAgentAPI, ToolDiscovery } from '@hashgraph/hedera-agent-kit';",
+        "import { AssayPriceIntegrityPolicy, assayPlugin } from './src/plugin/index.js';",
+        '',
+        'const policy = new AssayPriceIntegrityPolicy({',
+        "  endpointUrl: '" + base + "/v1/integrity/HBAR',",
+        '  fetchFn: fetch402,',
+        "  expectedSigner: '" + signer + "',",
+        '  chainId: ' + cid + ',',
+        '});',
+        '',
+        'const config = { plugins: [assayPlugin], context: { hooks: [policy] } };',
+        'const tools = ToolDiscovery.createFromConfiguration(config).getAllTools(config.context, config);',
+        'const api = new HederaAgentAPI(client, config.context, tools);',
+      ].join('\\n');
+    }
+
+    return [
+      'curl -i ' + base + '/v1/integrity/HBAR',
+      '',
+      'curl -s ' + base + "/v1/preview/HBAR | jq '{id, status, reason, gapBps}'",
+      '',
+      'curl -s "' + base + '/v1/check-trade?sellHbar=true&amountIn=100" | jq ' + "'{wouldGuardPass, effectiveMinOutHuman}'",
+    ].join('\\n');
+  }
+
+  function selectIntegrateTab(tabKey) {
+    state.integrateTab = tabKey;
+    var seg = $('integrate-segmented');
+    var idx = tabKey === 'curl' ? 0 : (tabKey === 'x402' ? 1 : 2);
+    setSegmentedIndex(seg, idx, 'aria-selected');
+    var codeEl = $('integrate-code');
+    if (codeEl) {
+      codeEl.textContent = buildIntegrationSnippet(tabKey);
+      codeEl.setAttribute('aria-labelledby', tabKey === 'curl' ? 'tab-curl' : (tabKey === 'x402' ? 'tab-x402' : 'tab-plugin'));
+    }
+  }
+
+  /* Orchestration: deduplicated ENS + snapshot + ledger fetch via Promise.allSettled */
+  async function loadFromEnsName(name, opts) {
     var cleanName = (name || '').trim() || 'assay.eth';
+    var force = Boolean(opts && opts.force);
+    if (!force && inFlightEnsName === cleanName) {
+      return;
+    }
+
+    if (activeController) {
+      activeController.abort();
+    }
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeController = controller;
+    inFlightEnsName = cleanName;
+    bootSeq += 1;
+    var seq = bootSeq;
+
     state.ensName = cleanName;
     var resolveBtn = $('ens-resolve-btn');
     if (resolveBtn) {
@@ -616,50 +1290,126 @@ export function buildClientScript(): string {
       resolveBtn.textContent = 'Resolving...';
     }
 
-    try {
-      var ens = await fetchJson('/v1/ens/resolve?name=' + encodeURIComponent(cleanName));
-      state.ens = ens;
-      renderEns(ens);
-    } catch (err) {
-      var c = $('ens-content');
-      if (c) c.innerHTML = '<div class="notice notice-halt">ENS resolution error: ' + esc(err.message) + '</div>';
-    } finally {
-      if (resolveBtn) {
-        resolveBtn.disabled = false;
-        resolveBtn.textContent = 'Resolve name';
+    var signalOpt = controller ? { signal: controller.signal } : undefined;
+    var snapUrl = bootstrap.initialSnapshotId
+      ? ('/v1/snapshot/' + encodeURIComponent(bootstrap.initialSnapshotId))
+      : '/v1/preview/HBAR';
+
+    var ensPromise = fetchJson('/v1/ens/resolve?name=' + encodeURIComponent(cleanName), signalOpt);
+    var snapPromise = fetchJson(snapUrl, signalOpt);
+    var ledgerPromise = fetchJson('/v1/ledger', signalOpt);
+
+    var settled = await Promise.allSettled([ensPromise, snapPromise, ledgerPromise]);
+    if (seq !== bootSeq) return;
+    inFlightEnsName = null;
+
+    if (resolveBtn) {
+      resolveBtn.disabled = false;
+      resolveBtn.textContent = 'Resolve name';
+    }
+
+    var ensResult = settled[0];
+    if (ensResult.status === 'fulfilled') {
+      state.ens = ensResult.value;
+      renderEns(ensResult.value);
+    } else if (ensResult.reason && ensResult.reason.name !== 'AbortError') {
+      var ensContainer = $('ens-content');
+      if (ensContainer) {
+        ensContainer.innerHTML = '<div class="notice notice-halt">ENS resolution error: ' + esc(ensResult.reason.message) + '</div>';
       }
     }
 
-    // Load target snapshot (from /r/<id> if deep-linked, else latest 5-min preview)
-    try {
-      var snapUrl = bootstrap.initialSnapshotId
-        ? ('/v1/snapshot/' + encodeURIComponent(bootstrap.initialSnapshotId))
-        : '/v1/preview/HBAR';
-      var snap = await fetchJson(snapUrl);
-      state.snapshot = snap;
-      renderHeroSnapshot(snap);
+    var snapResult = settled[1];
+    if (snapResult.status === 'fulfilled') {
+      state.snapshot = snapResult.value;
+      lastTelemetryAtMs = Date.now();
+      renderHeroSnapshot(snapResult.value);
+      selectIntegrateTab(state.integrateTab);
 
       if (bootstrap.initialSnapshotId) {
-        await runReplay(snap.id);
+        await runReplay(snapResult.value.id);
       }
-      await runTradeSimulation(state.sellHbar, $('sim-amount') ? $('sim-amount').value : 100);
-    } catch (err) {
+      var simAmountEl = $('sim-amount');
+      await runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100);
+    } else if (snapResult.reason && snapResult.reason.name !== 'AbortError') {
       var seal = $('verdict-seal');
       var word = $('verdict-word');
       var summary = $('verdict-summary');
       if (seal) seal.dataset.status = 'warn';
       if (word) word.textContent = 'AWAITING';
-      if (summary) summary.textContent = 'No signed snapshot available yet (' + err.message + ').';
+      if (summary) summary.textContent = 'No signed snapshot available yet (' + snapResult.reason.message + ').';
     }
 
-    // Load clearinghouse ledger
-    try {
-      var ledger = await fetchJson('/v1/ledger');
-      renderLedger(ledger);
-    } catch (_err) {
+    var ledgerResult = settled[2];
+    if (ledgerResult.status === 'fulfilled') {
+      renderLedger(ledgerResult.value);
+    } else if (ledgerResult.reason && ledgerResult.reason.name !== 'AbortError') {
       var evBody = $('hcs-events-body');
       if (evBody) evBody.innerHTML = '<tr><td colspan="5" class="plate-note">Ledger endpoint unavailable.</td></tr>';
     }
+  }
+
+  /* Soft 30s auto-refresh + manual refresh button (pauses cleanly when tab is hidden) */
+  async function refreshTelemetry(isManual) {
+    if (!isManual && (document.hidden || bootstrap.initialSnapshotId)) return;
+    if (inFlightEnsName) return;
+
+    var seqAtStart = bootSeq;
+    var btn = $('refresh-telemetry-btn');
+    if (btn && isManual) btn.classList.add('is-spinning');
+
+    var snapUrl = bootstrap.initialSnapshotId
+      ? ('/v1/snapshot/' + encodeURIComponent(bootstrap.initialSnapshotId))
+      : '/v1/preview/HBAR';
+
+    try {
+      var results = await Promise.allSettled([
+        fetchJson(snapUrl),
+        fetchJson('/v1/ledger'),
+      ]);
+      if (seqAtStart !== bootSeq) return;
+      if (results[0].status === 'fulfilled') {
+        state.snapshot = results[0].value;
+        lastTelemetryAtMs = Date.now();
+        renderHeroSnapshot(results[0].value);
+      }
+      if (results[1].status === 'fulfilled') {
+        renderLedger(results[1].value);
+      }
+    } finally {
+      if (btn && isManual) btn.classList.remove('is-spinning');
+    }
+  }
+
+  function updateTelemetryStatusBadge() {
+    var statusEl = $('live-telemetry-status');
+    var labelEl = $('live-telemetry-label');
+    if (!statusEl || !labelEl) return;
+    if (bootstrap.initialSnapshotId) {
+      statusEl.dataset.mode = 'replay';
+      labelEl.textContent = 'Historical replay';
+    } else if (document.hidden) {
+      statusEl.dataset.mode = 'paused';
+      labelEl.textContent = 'Poll paused';
+    } else {
+      statusEl.dataset.mode = 'live';
+      labelEl.textContent = 'Live 30s poll';
+    }
+  }
+
+  function initPolling() {
+    updateTelemetryStatusBadge();
+    if (!bootstrap.initialSnapshotId) {
+      pollTimer = setInterval(function () {
+        refreshTelemetry(false);
+      }, 30000);
+    }
+    document.addEventListener('visibilitychange', function () {
+      updateTelemetryStatusBadge();
+      if (!document.hidden && !bootstrap.initialSnapshotId && Date.now() - lastTelemetryAtMs >= 30000) {
+        refreshTelemetry(false);
+      }
+    });
   }
 
   /* WebMCP read-only tool registration (document.modelContext.registerTool) */
@@ -713,6 +1463,8 @@ export function buildClientScript(): string {
             var sell = Boolean(args && args.sellHbar);
             var amount = Number((args && (args.amountIn != null ? args.amountIn : args.amountHbar)) || 100);
             state.sellHbar = sell;
+            state.activePresetUsd = null;
+            syncPresetChipsUi();
             updateDirectionUi(sell);
             var input = $('sim-amount');
             if (input) input.value = String(amount);
@@ -760,11 +1512,9 @@ export function buildClientScript(): string {
   }
 
   function updateDirectionUi(sellHbar) {
-    var sellBtn = $('dir-sell');
-    var buyBtn = $('dir-buy');
+    var seg = $('dir-segmented');
+    setSegmentedIndex(seg, sellHbar ? 0 : 1, 'aria-pressed');
     var unitTag = $('sim-unit-tag');
-    if (sellBtn) sellBtn.setAttribute('aria-pressed', String(sellHbar));
-    if (buyBtn) buyBtn.setAttribute('aria-pressed', String(!sellHbar));
     if (unitTag) unitTag.textContent = sellHbar ? 'HBAR' : 'USDC';
   }
 
@@ -774,8 +1524,26 @@ export function buildClientScript(): string {
       ensForm.addEventListener('submit', function (e) {
         e.preventDefault();
         var input = $('ens-input');
-        loadFromEnsName(input ? input.value : state.ensName);
+        loadFromEnsName(input ? input.value : state.ensName, { force: true });
       });
+    }
+
+    var refreshBtn = $('refresh-telemetry-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        refreshTelemetry(true);
+      });
+    }
+
+    var calSeg = $('calibration-segmented');
+    if (calSeg) {
+      var calBtns = calSeg.querySelectorAll('.segmented-btn[data-cal]');
+      for (var c = 0; c < calBtns.length; c++) {
+        calBtns[c].addEventListener('click', function (e) {
+          var key = e.currentTarget.getAttribute('data-cal') || 'live';
+          applyCalibrationPreset(key);
+        });
+      }
     }
 
     var replayBtn = $('replay-btn');
@@ -790,13 +1558,7 @@ export function buildClientScript(): string {
     if (copyBtn) {
       copyBtn.addEventListener('click', function () {
         var url = copyBtn.dataset.url;
-        if (!url || !navigator.clipboard) return;
-        navigator.clipboard.writeText(url).then(function () {
-          copyBtn.textContent = 'Copied link';
-          setTimeout(function () {
-            copyBtn.textContent = 'Copy replay link';
-          }, 1800);
-        }).catch(function () {});
+        copyTextWithFeedback(copyBtn, url, 'Copy replay link', 'Copied link');
       });
     }
 
@@ -806,12 +1568,44 @@ export function buildClientScript(): string {
       sellBtn.addEventListener('click', function () {
         state.sellHbar = true;
         updateDirectionUi(true);
+        var input = $('sim-amount');
+        if (state.activePresetUsd != null && input) {
+          input.value = String(computePresetInputAmount(state.activePresetUsd, true));
+        }
+        runTradeSimulation(true, input ? input.value : 100);
       });
     }
     if (buyBtn) {
       buyBtn.addEventListener('click', function () {
         state.sellHbar = false;
         updateDirectionUi(false);
+        var input = $('sim-amount');
+        if (state.activePresetUsd != null && input) {
+          input.value = String(computePresetInputAmount(state.activePresetUsd, false));
+        }
+        runTradeSimulation(false, input ? input.value : 100);
+      });
+    }
+
+    var simAmountInput = $('sim-amount');
+    if (simAmountInput) {
+      simAmountInput.addEventListener('input', function () {
+        state.activePresetUsd = null;
+        syncPresetChipsUi();
+      });
+    }
+
+    var chips = document.querySelectorAll('.preset-chip[data-usd]');
+    for (var ch = 0; ch < chips.length; ch++) {
+      chips[ch].addEventListener('click', function (e) {
+        var usd = Number(e.currentTarget.getAttribute('data-usd'));
+        if (!Number.isFinite(usd) || usd <= 0) return;
+        state.activePresetUsd = usd;
+        syncPresetChipsUi();
+        var amt = computePresetInputAmount(usd, state.sellHbar);
+        var input = $('sim-amount');
+        if (input) input.value = String(amt);
+        runTradeSimulation(state.sellHbar, amt);
       });
     }
 
@@ -826,26 +1620,72 @@ export function buildClientScript(): string {
 
     var filterAll = $('shadow-filter-all');
     var filterTrades = $('shadow-filter-trades');
+    var shadowSeg = $('shadow-segmented');
     if (filterAll && filterTrades) {
       filterAll.addEventListener('click', function () {
         state.shadowTradesOnly = false;
-        filterAll.setAttribute('aria-pressed', 'true');
-        filterTrades.setAttribute('aria-pressed', 'false');
+        setSegmentedIndex(shadowSeg, 0, 'aria-pressed');
         renderShadowDecisions();
       });
       filterTrades.addEventListener('click', function () {
         state.shadowTradesOnly = true;
-        filterAll.setAttribute('aria-pressed', 'false');
-        filterTrades.setAttribute('aria-pressed', 'true');
+        setSegmentedIndex(shadowSeg, 1, 'aria-pressed');
         renderShadowDecisions();
       });
     }
+
+    var integrateSeg = $('integrate-segmented');
+    if (integrateSeg) {
+      var tabOrder = ['curl', 'x402', 'plugin'];
+      var tabBtns = integrateSeg.querySelectorAll('.segmented-btn[data-tab]');
+      for (var t = 0; t < tabBtns.length; t++) {
+        tabBtns[t].addEventListener('click', function (e) {
+          var key = e.currentTarget.getAttribute('data-tab') || 'curl';
+          selectIntegrateTab(key);
+        });
+      }
+      integrateSeg.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        e.preventDefault();
+        var cur = tabOrder.indexOf(state.integrateTab);
+        var next = e.key === 'ArrowRight'
+          ? (cur + 1) % tabOrder.length
+          : (cur - 1 + tabOrder.length) % tabOrder.length;
+        selectIntegrateTab(tabOrder[next]);
+        var nextBtn = integrateSeg.querySelector('[data-tab="' + tabOrder[next] + '"]');
+        if (nextBtn) nextBtn.focus();
+      });
+    }
+
+    var copyIntegrateBtn = $('copy-integrate-btn');
+    if (copyIntegrateBtn) {
+      copyIntegrateBtn.addEventListener('click', function () {
+        var codeEl = $('integrate-code');
+        var snippet = codeEl ? codeEl.textContent : '';
+        copyTextWithFeedback(copyIntegrateBtn, snippet, 'Copy snippet', 'Copied snippet');
+      });
+    }
+
+    document.addEventListener('click', function (e) {
+      var target = e.target && e.target.closest ? e.target.closest('.icon-copy-btn[data-copy-value]') : null;
+      if (!target) return;
+      var val = target.getAttribute('data-copy-value');
+      copyTextWithFeedback(target, val, '', '');
+    });
   }
 
-  initTheme();
-  wireEvents();
-  registerWebMcpTools();
-  loadFromEnsName(state.ensName);
+  function boot() {
+    if (booted) return;
+    booted = true;
+    initTheme();
+    wireEvents();
+    registerWebMcpTools();
+    selectIntegrateTab(state.integrateTab);
+    initPolling();
+    loadFromEnsName(state.ensName, { force: false });
+  }
+
+  boot();
 })();
 `;
 }

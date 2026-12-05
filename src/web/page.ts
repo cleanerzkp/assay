@@ -15,31 +15,65 @@ function safeJsonForScript(payload: unknown): string {
   return JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 }
 
+const COPY_ICON_PAIR_HTML = `<span class="copy-icon-pair" aria-hidden="true">
+  <svg class="btn-svg copy-icon-default" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+    <path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5" />
+  </svg>
+  <svg class="btn-svg copy-icon-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+  </svg>
+</span>`;
+
 /**
  * Renders the self-contained Assay Live Instrument HTML page.
  * Starts verification from the ENSv2 name alone and pairs live divergence telemetry,
- * historical Mirror Node block replay, an interactive guard simulator, public clearinghouse books,
+ * NumberFlow rolling digits, interactive Calibration Inspector, historical Mirror Node block replay,
+ * an interactive guard simulator, copy-paste x402 & Agent Kit v4 snippets, public clearinghouse books,
  * and read-only WebMCP tool registration.
  */
 export function renderLivePage(opts: LivePageRenderOptions): string {
   const safeEnsName = escapeHtml(opts.ensName || 'assay.eth');
   const networkLabel = opts.network === 'testnet' ? 'Hedera testnet' : 'Hedera mainnet';
+  const baseUrl = (opts.publicBaseUrl || 'https://assay.assayhbar.com').replace(/\/+$/, '');
+  const chainId = opts.network === 'testnet' ? 296 : 295;
+  const expectedSigner = opts.refereeAddress ?? '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd';
   const pageTitle = opts.initialSnapshotId
     ? `Assay Replay ${escapeHtml(opts.initialSnapshotId)}`
     : `Assay Price Referee (${safeEnsName})`;
 
+  const initialCurlSnippet = [
+    `curl -i ${baseUrl}/v1/integrity/HBAR`,
+    ``,
+    `curl -s ${baseUrl}/v1/preview/HBAR | jq '{id, status, reason, gapBps}'`,
+    ``,
+    `curl -s "${baseUrl}/v1/check-trade?sellHbar=true&amountIn=100" | jq '{wouldGuardPass, effectiveMinOutHuman}'`,
+  ].join('\n');
+
   const bootstrapJson = safeJsonForScript({
     ensName: opts.ensName || 'assay.eth',
-    publicBaseUrl: opts.publicBaseUrl,
+    publicBaseUrl: baseUrl,
     network: opts.network,
+    chainId,
     hcsTopicId: opts.hcsTopicId,
     guardAddress: opts.guardAddress,
-    refereeAddress: opts.refereeAddress,
+    refereeAddress: expectedSigner,
     traderAccountId: opts.traderAccountId,
     initialSnapshotId: opts.initialSnapshotId ?? null,
   });
 
   const clientScript = buildClientScript();
+
+  const replayBannerHtml = opts.initialSnapshotId
+    ? `
+    <section id="shareable-replay-banner" class="replay-banner" aria-label="Pinned snapshot replay">
+      <div class="replay-banner-copy">
+        <strong>Pinned snapshot replay: <span class="mono">${escapeHtml(opts.initialSnapshotId)}</span></strong>
+        <span class="replay-banner-sub">Inspecting signed snapshot at Mirror Node block <span id="banner-replay-block" class="mono">--</span></span>
+      </div>
+      <a class="btn btn-secondary btn-compact" href="/">View live telemetry</a>
+    </section>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -86,18 +120,32 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
       </form>
 
       <div class="header-controls">
-        <button id="theme-toggle" class="btn btn-secondary" type="button" aria-pressed="false">Dark mode</button>
+        <button id="theme-toggle" class="btn btn-secondary" type="button" aria-pressed="false">
+          <span class="theme-icon-wrap" aria-hidden="true">
+            <svg class="btn-svg theme-icon-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 9.8A5.5 5.5 0 0 1 6.2 2.5 5.5 5.5 0 1 0 13.5 9.8Z" />
+            </svg>
+            <svg class="btn-svg theme-icon-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="3" />
+              <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+            </svg>
+          </span>
+          <span id="theme-toggle-label">Dark mode</span>
+        </button>
       </div>
     </div>
   </header>
 
-  <main class="wrap bench-main">
+  <main class="wrap bench-main">${replayBannerHtml}
     <section class="calibration-hero" aria-labelledby="hero-heading">
       <div class="verdict-column">
         <div id="verdict-seal" class="verdict-seal" data-status="loading" aria-live="polite">
           <div class="verdict-row">
             <span id="verdict-word" class="verdict-word">CHECKING</span>
-            <span id="verdict-reason" class="verdict-reason mono">LOADING</span>
+            <div class="verdict-badges">
+              <span id="calibration-preview-tag" class="calibration-preview-tag" hidden>Calibration preview</span>
+              <span id="verdict-reason" class="verdict-reason mono">LOADING</span>
+            </div>
           </div>
           <p id="verdict-summary" class="verdict-summary">
             Resolving ENSv2 identity and reading the latest signed HBAR/USDC verdict.
@@ -131,16 +179,38 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
 
       <div class="ruler-column">
         <div class="ruler-head">
-          <h1 id="hero-heading" class="ruler-heading">Cross-source divergence gauge</h1>
-          <span id="ruler-primary-gap" class="ruler-primary-gap mono">-- bps</span>
+          <div class="ruler-heading-group">
+            <h1 id="hero-heading" class="ruler-heading">Cross-source divergence gauge</h1>
+            <span id="live-telemetry-status" class="live-telemetry-status" data-mode="${opts.initialSnapshotId ? 'replay' : 'live'}">
+              <span class="live-pulse-dot" aria-hidden="true"></span>
+              <span id="live-telemetry-label">${opts.initialSnapshotId ? 'Historical replay' : 'Live 30s poll'}</span>
+            </span>
+          </div>
+          <div class="ruler-head-right">
+            <span id="ruler-primary-gap" class="ruler-primary-gap mono">-- bps</span>
+            <button id="refresh-telemetry-btn" class="btn btn-secondary btn-icon-only" type="button" aria-label="Refresh telemetry" title="Refresh live telemetry">
+              <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
+                <path d="M13.5 2.5v2.75H10.75" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="ruler-stage" aria-label="Precision divergence ruler from 0 to 300 basis points">
+          <div class="ruler-headroom-rail" aria-live="polite">
+            <div id="ruler-headroom-carrier" class="ruler-headroom-carrier" style="--headroom-p: 10;">
+              <span id="ruler-headroom-pill" class="ruler-headroom-pill mono" data-status="ok">Awaiting reading</span>
+            </div>
+          </div>
+
           <div class="ruler-track">
             <div class="ruler-zone-ok"></div>
             <div class="ruler-zone-warn"></div>
             <div class="ruler-zone-cutoff"></div>
             <div class="ruler-zone-halt"></div>
+            <div id="ruler-active-fill" class="ruler-active-fill" data-status="ok" aria-hidden="true"></div>
+            <div class="ruler-vernier-ticks" aria-hidden="true"></div>
 
             <div class="ruler-threshold" data-kind="warn" aria-hidden="true"></div>
             <div class="ruler-threshold" data-kind="cutoff" aria-hidden="true"></div>
@@ -163,6 +233,20 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             <span class="ruler-tick" style="left: 50%;"><strong>150 bps</strong>Guard cutoff</span>
             <span class="ruler-tick" style="left: 83.333%;"><strong>250 bps</strong>Halt</span>
             <span class="ruler-tick edge-right"><strong>300+</strong></span>
+          </div>
+        </div>
+
+        <div class="calibration-bar-wrap">
+          <div class="calibration-bar-head">
+            <span class="cell-label">Calibration inspector</span>
+            <span class="plate-note">Simulate needle zones without altering signed proof</span>
+          </div>
+          <div id="calibration-segmented" class="segmented segmented-cal" role="group" aria-label="Calibration inspector presets" style="--seg-count: 4; --seg-index: 0; --seg-col2: 0; --seg-row2: 0;">
+            <span class="segmented-thumb" aria-hidden="true"></span>
+            <button id="cal-live" class="segmented-btn" type="button" data-cal="live" aria-pressed="true">Live reading</button>
+            <button id="cal-120" class="segmented-btn" type="button" data-cal="120" aria-pressed="false">120 bps Warn</button>
+            <button id="cal-180" class="segmented-btn" type="button" data-cal="180" aria-pressed="false">180 bps Revert</button>
+            <button id="cal-265" class="segmented-btn" type="button" data-cal="265" aria-pressed="false">265 bps Halt</button>
           </div>
         </div>
 
@@ -211,8 +295,17 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             </div>
 
             <div class="action-bar">
-              <button id="replay-btn" class="btn btn-primary" type="button" disabled>Replay at block</button>
-              <button id="copy-replay-btn" class="btn btn-secondary" type="button" disabled>Copy replay link</button>
+              <button id="replay-btn" class="btn btn-primary" type="button" disabled>
+                <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 8a5.5 5.5 0 1 0 1.35-3.6" />
+                  <path d="M2.5 2.5v2.75h2.75" />
+                </svg>
+                <span class="btn-label">Replay at block</span>
+              </button>
+              <button id="copy-replay-btn" class="btn btn-secondary" type="button" data-copied="false" disabled>
+                ${COPY_ICON_PAIR_HTML}
+                <span class="btn-label">Copy replay link</span>
+              </button>
               <a id="share-replay-link" class="mono" href="/">/r/pending</a>
             </div>
 
@@ -229,10 +322,26 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
           </div>
           <div class="plate-body">
             <div id="books-summary" class="books-grid">
-              <div class="book-stat"><span class="cell-label">Revenue</span><span class="book-stat-value mono">--</span></div>
-              <div class="book-stat"><span class="cell-label">Costs</span><span class="book-stat-value mono">--</span></div>
-              <div class="book-stat"><span class="cell-label">Net</span><span class="book-stat-value mono">--</span></div>
-              <div class="book-stat"><span class="cell-label">Runway</span><span class="book-stat-value mono">--</span></div>
+              <div class="book-stat">
+                <span class="cell-label">Revenue</span>
+                <span id="book-rev-val" class="book-stat-value mono">--</span>
+                <span id="book-rev-sub" class="book-stat-sub">External x402 receipts</span>
+              </div>
+              <div class="book-stat">
+                <span class="cell-label">Costs</span>
+                <span id="book-cost-val" class="book-stat-value mono">--</span>
+                <span id="book-cost-sub" class="book-stat-sub">Bought inputs and fees</span>
+              </div>
+              <div class="book-stat">
+                <span class="cell-label">Net</span>
+                <span id="book-net-val" class="book-stat-value mono">--</span>
+                <span id="book-net-sub" class="book-stat-sub">Total sales tracked</span>
+              </div>
+              <div class="book-stat">
+                <span class="cell-label">Runway</span>
+                <span id="book-runway-val" class="book-stat-value mono">--</span>
+                <span id="book-runway-sub" class="book-stat-sub">Operating balance horizon</span>
+              </div>
             </div>
 
             <div class="sub-heading-row">
@@ -251,14 +360,25 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                   </tr>
                 </thead>
                 <tbody id="hcs-events-body">
-                  <tr><td colspan="5" class="plate-note">Loading HCS ledger...</td></tr>
+                  <tr>
+                    <td colspan="5">
+                      <div class="empty-state-box">
+                        <span class="empty-state-dot" aria-hidden="true"></span>
+                        <div>
+                          <span class="empty-state-title">Loading HCS ledger</span>
+                          <span class="empty-state-sub">Reading anchored rev, cost, decision, and beat events.</span>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
 
             <div class="sub-heading-row">
               <h3 class="sub-heading">Shadow decisions (last 50 cycles)</h3>
-              <div class="segmented" role="group" aria-label="Filter shadow decisions">
+              <div id="shadow-segmented" class="segmented" role="group" aria-label="Filter shadow decisions" style="--seg-count: 2; --seg-index: 0;">
+                <span class="segmented-thumb" aria-hidden="true"></span>
                 <button id="shadow-filter-all" class="segmented-btn" type="button" aria-pressed="true">All cycles</button>
                 <button id="shadow-filter-trades" class="segmented-btn" type="button" aria-pressed="false">Trades only</button>
               </div>
@@ -275,10 +395,44 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                   </tr>
                 </thead>
                 <tbody id="shadow-decisions-body">
-                  <tr><td colspan="5" class="plate-note">Loading shadow decisions...</td></tr>
+                  <tr>
+                    <td colspan="5">
+                      <div class="empty-state-box">
+                        <span class="empty-state-dot" aria-hidden="true"></span>
+                        <div>
+                          <span class="empty-state-title">Loading shadow decisions</span>
+                          <span class="empty-state-sub">Reading 5-minute cycle policy outputs and clamps.</span>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
+          </div>
+        </section>
+
+        <section id="panel-integrate" class="plate" aria-labelledby="heading-integrate">
+          <div class="plate-head">
+            <h2 id="heading-integrate" class="plate-title">Integrate Assay (x402 &amp; Agent Kit v4)</h2>
+            <p class="plate-note">Copy-paste client verification and swap-gating policy snippets</p>
+          </div>
+          <div class="plate-body">
+            <div class="integrate-toolbar">
+              <div class="integrate-tabs-wrap">
+                <div id="integrate-segmented" class="segmented segmented-tabs" role="tablist" aria-label="Integration snippet format" style="--seg-count: 3; --seg-index: 0;">
+                  <span class="segmented-thumb" aria-hidden="true"></span>
+                  <button id="tab-curl" class="segmented-btn" type="button" role="tab" data-tab="curl" aria-selected="true" aria-controls="integrate-code">cURL 402</button>
+                  <button id="tab-x402" class="segmented-btn" type="button" role="tab" data-tab="x402" aria-selected="false" aria-controls="integrate-code">x402 Buyer TS</button>
+                  <button id="tab-plugin" class="segmented-btn" type="button" role="tab" data-tab="plugin" aria-selected="false" aria-controls="integrate-code">Agent Kit v4 Policy</button>
+                </div>
+              </div>
+              <button id="copy-integrate-btn" class="btn btn-secondary btn-compact" type="button" data-copied="false">
+                ${COPY_ICON_PAIR_HTML}
+                <span class="btn-label">Copy snippet</span>
+              </button>
+            </div>
+            <pre id="integrate-code" class="code-well" role="tabpanel" aria-labelledby="tab-curl">${escapeHtml(initialCurlSnippet)}</pre>
           </div>
         </section>
       </div>
@@ -293,15 +447,28 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             <form id="sim-form" class="sim-form">
               <div class="sim-field-row">
                 <span class="cell-label">Swap direction</span>
-                <div class="segmented" role="group" aria-label="Swap direction">
-                  <button id="dir-sell" class="segmented-btn" type="button" aria-pressed="true">Sell WHBAR</button>
-                  <button id="dir-buy" class="segmented-btn" type="button" aria-pressed="false">Buy WHBAR</button>
+                <div id="dir-segmented" class="segmented" role="group" aria-label="Swap direction" style="--seg-count: 2; --seg-index: 0;">
+                  <span class="segmented-thumb" aria-hidden="true"></span>
+                  <button id="dir-sell" class="segmented-btn" type="button" aria-pressed="true">
+                    <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4.5 11.5 11.5 4.5" />
+                      <path d="M6 4.5h5.5V10" />
+                    </svg>
+                    <span>Sell WHBAR</span>
+                  </button>
+                  <button id="dir-buy" class="segmented-btn" type="button" aria-pressed="false">
+                    <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M11.5 4.5 4.5 11.5" />
+                      <path d="M10 11.5H4.5V6" />
+                    </svg>
+                    <span>Buy WHBAR</span>
+                  </button>
                 </div>
               </div>
 
               <div>
                 <label class="cell-label" for="sim-amount">Trade input size</label>
-                <div class="sim-amount-group" style="margin-top:0.35rem;">
+                <div class="sim-amount-group">
                   <input
                     id="sim-amount"
                     class="text-input"
@@ -313,6 +480,12 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                   />
                   <span id="sim-unit-tag" class="unit-tag mono">HBAR</span>
                   <button id="sim-submit" class="btn btn-primary" type="submit">Simulate guard</button>
+                </div>
+                <div class="preset-chips" role="group" aria-label="Trade USD presets">
+                  <button class="preset-chip" type="button" data-usd="2" aria-pressed="false">$2</button>
+                  <button class="preset-chip" type="button" data-usd="5" aria-pressed="false">$5</button>
+                  <button class="preset-chip" type="button" data-usd="10" aria-pressed="false">$10 cap</button>
+                  <button class="preset-chip" type="button" data-usd="25" aria-pressed="false">$25 over-cap</button>
                 </div>
               </div>
             </form>
