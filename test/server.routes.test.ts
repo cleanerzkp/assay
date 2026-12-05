@@ -158,6 +158,31 @@ function encodePaymentSignature(txBase64: string, overrides?: Record<string, unk
   ).toString('base64');
 }
 
+async function callMcpTool(
+  app: ReturnType<typeof createAssayApp>,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const res = await app.request('/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  expect(res.status).toBe(200);
+  const rpc = (await res.json()) as {
+    result: { isError?: boolean; content: Array<{ text: string }> };
+  };
+  return rpc.result;
+}
+
 describe('Assay HTTP server, x402 paid route, and MCP endpoints', () => {
   let store: IAssayStore | null = null;
 
@@ -402,6 +427,32 @@ describe('Assay HTTP server, x402 paid route, and MCP endpoints', () => {
     expect(body.priceUsd).toBe(0.02);
   });
 
+  it.each([
+    { args: { sellHbar: false, amountHbar: 2 }, error: true },
+    { args: { sellHbar: false, amountHbar: 2, amountIn: 2 }, error: true },
+    { args: { sellHbar: true, amountHbar: 1, amountIn: 2 }, error: true },
+    { args: { sellHbar: true, amountHbar: 2, amountIn: 2 }, error: false },
+    { args: { sellHbar: false, amountIn: 2 }, error: false },
+  ])('checks MCP trade amount units for $args', async ({ args, error }) => {
+    store = createAssayStore(':memory:');
+    const nowSec = 1_700_000_500;
+    store.saveSnapshot(await createSignedTestSnapshot({ id: 'assay-000030', ts: nowSec - 320 }));
+    const app = createAssayApp({
+      config: makeConfig(), store, mirror: makeStubMirror(),
+      facilitator: makeMockFacilitator().facilitator, nowSec: () => nowSec,
+    });
+    const result = await callMcpTool(app, 'check_trade', args);
+    if (error) {
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toContain('amountHbar');
+    } else {
+      expect(result.isError).not.toBe(true);
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+        sellHbar: args.sellHbar, amountInHuman: 2,
+      });
+    }
+  });
+
   it('handles /v1/check-trade, /v1/verify, /v1/ens/resolve, and POST /mcp tools', async () => {
     store = createAssayStore(':memory:');
     const nowSec = 1_700_000_500;
@@ -462,13 +513,14 @@ describe('Assay HTTP server, x402 paid route, and MCP endpoints', () => {
       errors: [],
     };
 
+    const replay = vi.fn(async () => mockReplay);
     const app = createAssayApp({
       config: makeConfig(),
       store,
       mirror: makeStubMirror(),
       facilitator: makeMockFacilitator().facilitator,
       nowSec: () => nowSec,
-      replaySnapshotFn: vi.fn(async () => mockReplay),
+      replaySnapshotFn: replay,
       resolveEnsFn: vi.fn(async () => mockEns),
       renderPageFn: () => '<html></html>',
     });
@@ -596,6 +648,139 @@ describe('Assay HTTP server, x402 paid route, and MCP endpoints', () => {
     };
     expect(checkTradeData.snapshotId).toBe('assay-000030');
     expect(checkTradeData.wouldGuardPass).toBe(true);
+
+    // POST /mcp -> tools/call check_trade using amountHbar alias
+    const checkTradeAliasRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'check_trade',
+          arguments: { sellHbar: true, amountHbar: 100 },
+        },
+      }),
+    });
+    expect(checkTradeAliasRes.status).toBe(200);
+    const checkTradeAliasRpc = (await checkTradeAliasRes.json()) as {
+      result: { isError?: boolean; content: Array<{ type: string; text: string }> };
+    };
+    expect(checkTradeAliasRpc.result.isError).not.toBe(true);
+    const checkTradeAliasData = JSON.parse(checkTradeAliasRpc.result.content[0]?.text ?? '{}') as {
+      wouldGuardPass: boolean;
+      snapshotId: string;
+    };
+    expect(checkTradeAliasData.snapshotId).toBe('assay-000030');
+    expect(checkTradeAliasData.wouldGuardPass).toBe(true);
+
+    // POST /mcp -> tools/call check_trade with neither amountIn nor amountHbar -> isError
+    const checkTradeMissingRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'check_trade',
+          arguments: { sellHbar: true },
+        },
+      }),
+    });
+    expect(checkTradeMissingRes.status).toBe(200);
+    const checkTradeMissingRpc = (await checkTradeMissingRes.json()) as {
+      result: { isError?: boolean; content: Array<{ type: string; text: string }> };
+    };
+    expect(checkTradeMissingRpc.result.isError).toBe(true);
+
+    // POST /mcp -> tools/call verify_snapshot with snapshotId + ensName
+    const verifyMcpEnsRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: {
+          name: 'verify_snapshot',
+          arguments: { snapshotId: 'assay-000030', ensName: 'assay.test.eth' },
+        },
+      }),
+    });
+    expect(verifyMcpEnsRes.status).toBe(200);
+    const verifyMcpEnsRpc = (await verifyMcpEnsRes.json()) as {
+      result: { isError?: boolean; content: Array<{ type: string; text: string }> };
+    };
+    expect(verifyMcpEnsRpc.result.isError).not.toBe(true);
+    const verifyMcpEnsData = JSON.parse(verifyMcpEnsRpc.result.content[0]?.text ?? '{}') as {
+      verified: boolean;
+      resolvedFromEns?: { name: string; signerAddress: string };
+    };
+    expect(verifyMcpEnsData.verified).toBe(true);
+    expect(verifyMcpEnsData.resolvedFromEns?.signerAddress).toBe(previewSnap.signer);
+    expect(verifyMcpEnsData.resolvedFromEns?.name).toBe('assay.eth');
+
+    // POST /mcp -> tools/call verify_snapshot fails closed when ensName resolves null signer
+    const unresolvedEnsApp = createAssayApp({
+      config: makeConfig(),
+      store,
+      mirror: makeStubMirror(),
+      facilitator: makeMockFacilitator().facilitator,
+      nowSec: () => nowSec,
+      replaySnapshotFn: vi.fn(async () => mockReplay),
+      resolveEnsFn: vi.fn(async (name) => ({
+        ...mockEns,
+        name,
+        resolved: false,
+        signerAddress: null,
+      })),
+      renderPageFn: () => '<html></html>',
+    });
+    const unresolvedVerifyRes = await unresolvedEnsApp.request('/mcp', {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'verify_snapshot',
+          arguments: { snapshotId: 'assay-000030', ensName: 'missing.test.eth' },
+        },
+      }),
+    });
+    expect(unresolvedVerifyRes.status).toBe(200);
+    const unresolvedVerifyRpc = (await unresolvedVerifyRes.json()) as {
+      result: { isError?: boolean; content: Array<{ type: string; text: string }> };
+    };
+    expect(unresolvedVerifyRpc.result.isError).toBe(true);
+    expect(unresolvedVerifyRpc.result.content[0]?.text).toContain('missing.test.eth');
+
+    replay.mockClear();
+    const signerArgs = { snapshotId: previewSnap.id, ensName: 'assay.eth' };
+    const matched = await callMcpTool(app, 'verify_snapshot', {
+      ...signerArgs, expectedSigner: previewSnap.signer.toLowerCase(),
+    });
+    expect(matched.isError).not.toBe(true);
+    expect.soft(JSON.parse(matched.content[0]!.text)).toMatchObject({
+      resolvedFromEns: { name: 'assay.eth', signerAddress: previewSnap.signer },
+      verified: true,
+    });
+    expect(replay).toHaveBeenCalledTimes(1);
+    const conflict = await callMcpTool(app, 'verify_snapshot', {
+      ...signerArgs, expectedSigner: '0x0000000000000000000000000000000000000001',
+    });
+    expect.soft(conflict.isError).toBe(true);
+    expect.soft(conflict.content[0]?.text).toContain('assay.eth');
+    expect.soft(replay).toHaveBeenCalledTimes(1);
+
+    const missing = await callMcpTool(unresolvedEnsApp, 'verify_snapshot', {
+      snapshotId: previewSnap.id, ensName: 'missing.test.eth', expectedSigner: previewSnap.signer,
+    });
+    expect.soft(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain('missing.test.eth');
 
     // GET /mcp -> 405 Method Not Allowed in stateless mode
     const getMcpRes = await app.request('/mcp');

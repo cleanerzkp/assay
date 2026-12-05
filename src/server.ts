@@ -793,6 +793,15 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       config,
       getPreviewSnapshot,
       verifyAndReplay,
+      resolveEnsSigner: async (ensName) => {
+        const res = await resolveEns(ensName);
+        return {
+          name: res.name,
+          resolved: res.resolved,
+          signerAddress: res.signerAddress,
+        };
+      },
+      getSnapshotById: (id) => store.getSnapshotById(id),
     });
   });
 

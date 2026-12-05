@@ -27,15 +27,19 @@ import {
 import {
   buildHcs14RegistrationPayload,
   DEFAULT_HOL_BROKER_URL,
+  DEFAULT_HOL_REGISTRY,
+  HCS11_AI_AGENT_TYPE_AUTONOMOUS,
+  HCS11_PROFILE_TYPE_AI_AGENT,
   Hcs14RegistrationSchema,
   parseRegisterHcs14Args,
   submitHcs14Registration,
 } from '../scripts/register-hcs14.js';
 import {
   buildHashScanVerificationPayload,
+  checkSourcifyContractStatus,
   collectSoliditySources,
-  DEFAULT_HASHSCAN_VERIFY_URL,
   DEFAULT_SOLC_VERSION,
+  DEFAULT_SOURCIFY_BASE_URL,
   parseVerifyGuardArgs,
   submitHashScanVerification,
 } from '../scripts/verify-guard-hashscan.js';
@@ -44,7 +48,18 @@ import {
   HARD_MAX_BUY_USD,
   parseBuyExternalCliArgs,
 } from '../scripts/buy-external-x402.js';
+import {
+  buildEnsStatusUpdatePlan,
+  DEFAULT_AGENT_KEY_ENV,
+  executeEnsStatusUpdate,
+  parseEnsStatusCliArgs,
+} from '../scripts/update-ens-status.js';
+import {
+  AGENT_STATUS_KEY,
+  PERMISSIONED_RESOLVER_ABI,
+} from '../src/ens/index.js';
 import { createAssayStore } from '../src/db/index.js';
+import { ENSV2_SEPOLIA } from '../src/config.js';
 import { HCS_MAX_MESSAGE_BYTES, type HcsPublisher } from '../src/hcs/index.js';
 import type { IAssayStore } from '../src/types.js';
 
@@ -218,24 +233,49 @@ describe('Saturday Deliverable 2 scripts', () => {
   });
 
   describe('register-hcs14.ts', () => {
-    it('builds and Zod-validates Assay HCS-14 registration payload', () => {
+    it('builds and Zod-validates Assay HOL AgentRegistrationRequest payload', () => {
       const payload = buildHcs14RegistrationPayload();
       expect(() => Hcs14RegistrationSchema.parse(payload)).not.toThrow();
 
-      expect(payload.name).toBe('Assay');
-      expect(payload.alias).toBe('assay-price-referee');
-      expect(payload.network).toBe('hedera:mainnet');
-      expect(payload.accountId).toBe('0.0.10976821');
-      expect(payload.hcsTopicId).toBe('0.0.10976874');
-      expect(payload.refereeSigner).toBe('0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd');
-      expect(payload.endpoint).toBe('https://assay.assayhbar.com/v1/integrity/HBAR');
-      expect(payload.agentCardUrl).toBe('https://assay.assayhbar.com/.well-known/agent-card.json');
-      expect(payload.mcpUrl).toBe('https://assay.assayhbar.com/mcp');
-      expect(payload.erc8004RegistrationUrl).toBe(
+      expect(payload.profile.version).toBe('1.0');
+      expect(payload.profile.type).toBe(HCS11_PROFILE_TYPE_AI_AGENT);
+      expect(payload.profile.display_name).toBe('Assay');
+      expect(payload.profile.alias).toBe('assay-price-referee');
+      expect(payload.profile.aiAgent.type).toBe(HCS11_AI_AGENT_TYPE_AUTONOMOUS);
+      expect(payload.profile.aiAgent.capabilities).toEqual([8, 9, 10]);
+
+      expect(payload.communicationProtocol).toBe('a2a');
+      expect(payload.registry).toBe(DEFAULT_HOL_REGISTRY);
+      expect(payload.endpoint).toBe('https://assay.assayhbar.com/.well-known/agent-card.json');
+
+      expect(payload.metadata.network).toBe('hedera:mainnet');
+      expect(payload.metadata.accountId).toBe('0.0.10976821');
+      expect(payload.metadata.hcsTopicId).toBe('0.0.10976874');
+      expect(payload.metadata.refereeSigner).toBe('0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd');
+      expect(payload.metadata.x402Endpoint).toBe('https://assay.assayhbar.com/v1/integrity/HBAR');
+      expect(payload.metadata.agentCardUrl).toBe('https://assay.assayhbar.com/.well-known/agent-card.json');
+      expect(payload.metadata.mcpUrl).toBe('https://assay.assayhbar.com/mcp');
+      expect(payload.metadata.erc8004RegistrationUrl).toBe(
         'https://assay.assayhbar.com/.well-known/erc8004-registration.json',
       );
-      expect(payload.protocols).toEqual(['x402', 'mcp', 'a2a', 'hcs-14']);
-      expect(payload.capabilities.length).toBeGreaterThan(0);
+      expect(payload.metadata.protocols).toEqual(['x402', 'mcp', 'a2a', 'hcs-14']);
+      expect(payload.metadata.capabilities.length).toBeGreaterThan(0);
+      expect(payload.metadata.payment).toEqual({
+        protocol: 'x402',
+        network: 'hedera:mainnet',
+        asset: '0.0.456858',
+        payTo: '0.0.10976821',
+        priceOkUsd: 0.01,
+        priceAlertUsd: 0.02,
+      });
+
+      const mcpPayload = buildHcs14RegistrationPayload({
+        communicationProtocol: 'mcp',
+        network: 'hedera:testnet',
+      });
+      expect(mcpPayload.communicationProtocol).toBe('mcp');
+      expect(mcpPayload.endpoint).toBe('https://assay.assayhbar.com/mcp');
+      expect(mcpPayload.metadata.payment.asset).toBe('0.0.429274');
 
       expect(() =>
         buildHcs14RegistrationPayload({ accountId: '0x1234' }),
@@ -251,29 +291,42 @@ describe('Saturday Deliverable 2 scripts', () => {
       ).toThrow();
     });
 
-    it('parses CLI options and submits to broker with optional x-api-key', async () => {
+    it('parses CLI options, sends x-api-key, extracts UAID, and gives auth hint on 401', async () => {
       const cliOpts = parseRegisterHcs14Args([
         '--broker-url',
         'https://hol.org/registry/api/v1/register',
         '--network',
         'testnet',
+        '--protocol',
+        'mcp',
+        '--additional-registry',
+        'erc-8004-hedera:testnet',
         '--ens-name',
         'assay.eth',
         '--erc8004-agent-id',
         '42',
+        '--guard-address',
+        '0x1111111111111111111111111111111111111111',
         '--dry-run',
       ]);
       expect(cliOpts.brokerUrl).toBe(DEFAULT_HOL_BROKER_URL);
       expect(cliOpts.network).toBe('hedera:testnet');
+      expect(cliOpts.communicationProtocol).toBe('mcp');
+      expect(cliOpts.additionalRegistries).toEqual(['erc-8004-hedera:testnet']);
       expect(cliOpts.dryRun).toBe(true);
 
       const payload = buildHcs14RegistrationPayload(cliOpts);
-      expect(payload.metadata?.ensName).toBe('assay.eth');
-      expect(payload.metadata?.erc8004AgentId).toBe('42');
+      expect(payload.additionalRegistries).toEqual(['erc-8004-hedera:testnet']);
+      expect(payload.metadata.ensName).toBe('assay.eth');
+      expect(payload.metadata.erc8004AgentId).toBe('42');
+      expect(payload.metadata.guardAddress).toBe('0x1111111111111111111111111111111111111111');
 
       const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
         const headers = init?.headers as Record<string, string>;
         expect(headers['x-api-key']).toBe('test-hol-key');
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        expect(body.communicationProtocol).toBe('mcp');
+        expect(body.registry).toBe('hashgraph-online');
         return new Response(JSON.stringify({ ok: true, agent: { uaid: 'uaid:aid:assay:1' } }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
@@ -287,10 +340,20 @@ describe('Saturday Deliverable 2 scripts', () => {
       });
       expect(submitted.status).toBe(201);
       expect(submitted.uaid).toBe('uaid:aid:assay:1');
+
+      const unauthFetch = vi.fn(
+        async () => new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 }),
+      );
+      await expect(
+        submitHcs14Registration({
+          payload,
+          fetchFn: unauthFetch as unknown as typeof fetch,
+        }),
+      ).rejects.toThrow(/HOL_API_KEY/);
     });
   });
 
-  describe('verify-guard-hashscan.ts', () => {
+  describe('verify-guard-hashscan.ts (Sourcify APIv2)', () => {
     it('collects AssayGuard.sol and all local .sol imports inside contracts/src/', () => {
       const sources = collectSoliditySources('contracts/src/AssayGuard.sol');
       const keys = Object.keys(sources);
@@ -345,72 +408,216 @@ interface Leaf {}`,
       expect(() => collectSoliditySources(join(srcDir, 'BadEscape.sol'))).toThrow(/escapes/i);
     });
 
-    it('builds Standard JSON Input with prague, runs=200, v0.8.30, and HashScan metadata', async () => {
-      const guardAddr: Address = '0x1111111111111111111111111111111111111111';
+    it('builds Sourcify APIv2 payload (stdJsonInput, compilerVersion, contractIdentifier, optional creationTransactionHash)', () => {
+      const guardAddr: Address = '0x000000000000000000000000000000000000dEaD';
       const payload = buildHashScanVerificationPayload({
         address: guardAddr,
         network: 'mainnet',
         contractName: 'AssayGuard',
       });
 
-      expect(payload.endpoint).toBe(DEFAULT_HASHSCAN_VERIFY_URL);
+      expect(payload.baseUrl).toBe(DEFAULT_SOURCIFY_BASE_URL);
+      expect(payload.verifyEndpoint).toBe(
+        `https://sourcify.dev/server/v2/verify/295/${guardAddr}`,
+      );
+      expect(payload.checkEndpoint).toBe(
+        `https://sourcify.dev/server/v2/contract/295/${guardAddr}`,
+      );
       expect(payload.chain).toBe('295');
       expect(payload.chainId).toBe(295);
       expect(payload.compilerVersion).toBe(DEFAULT_SOLC_VERSION);
-      expect(payload.contractName).toBe('AssayGuard');
-      expect(payload.hashScanUrl).toBe(
-        `https://hashscan.io/mainnet/contract/${guardAddr}`,
+      expect(payload.contractIdentifier).toBe('src/AssayGuard.sol:AssayGuard');
+      expect('creationTransactionHash' in payload.requestBody).toBe(false);
+      expect(payload.hashScanUrl).toBe(`https://hashscan.io/mainnet/contract/${guardAddr}`);
+      expect(payload.foundryCommand).toContain(
+        `forge verify-contract ${guardAddr} src/AssayGuard.sol:AssayGuard --root contracts --chain-id 295 --verifier sourcify --verifier-url "https://sourcify.dev/server"`,
       );
 
-      expect(payload.standardJsonInput.language).toBe('Solidity');
-      expect(payload.standardJsonInput.settings.evmVersion).toBe('prague');
-      expect(payload.standardJsonInput.settings.optimizer).toEqual({
+      expect(payload.stdJsonInput.language).toBe('Solidity');
+      expect(payload.stdJsonInput.settings.evmVersion).toBe('prague');
+      expect(payload.stdJsonInput.settings.optimizer).toEqual({
         enabled: true,
         runs: 200,
       });
-      expect(payload.standardJsonInput.settings.outputSelection).toEqual({
+      expect(payload.stdJsonInput.settings.outputSelection).toEqual({
         '*': {
           '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'],
         },
       });
-      expect(Object.keys(payload.standardJsonInput.sources)).toEqual([
+      expect(Object.keys(payload.stdJsonInput.sources)).toEqual([
         'src/AssayGuard.sol',
         'src/interfaces/IAssayGuard.sol',
         'src/interfaces/ExternalInterfaces.sol',
         'src/libraries/TickMathMinimal.sol',
       ]);
+      expect(payload.requestBody.stdJsonInput).toEqual(payload.stdJsonInput);
+      expect(payload.requestBody.compilerVersion).toBe('0.8.30+commit.73712a01');
+      expect(payload.requestBody.contractIdentifier).toBe('src/AssayGuard.sol:AssayGuard');
 
-      const reparsed = JSON.parse(payload.requestBody.files['solc-input.json']) as Record<
-        string,
-        unknown
-      >;
-      expect(reparsed).toEqual(payload.standardJsonInput);
-
-      const testnetPayload = buildHashScanVerificationPayload({
+      const creationTx = `0x${'11'.repeat(32)}`;
+      const withTx = buildHashScanVerificationPayload({
         address: guardAddr,
         network: 'testnet',
+        endpoint: 'https://custom-sourcify.example/server/',
+        compilerVersion: 'v0.8.30+commit.73712a01',
+        creationTransactionHash: creationTx,
       });
-      expect(testnetPayload.chain).toBe('296');
-      expect(testnetPayload.hashScanUrl).toBe(
-        `https://hashscan.io/testnet/contract/${guardAddr}`,
+      expect(withTx.chain).toBe('296');
+      expect(withTx.verifyEndpoint).toBe(
+        `https://custom-sourcify.example/server/v2/verify/296/${guardAddr}`,
       );
+      expect(withTx.requestBody.compilerVersion).toBe('0.8.30+commit.73712a01');
+      expect(withTx.requestBody.creationTransactionHash).toBe(creationTx);
 
       expect(() =>
         buildHashScanVerificationPayload({ address: '0xbad' }),
       ).toThrow(/Invalid deployed contract EVM address/);
+      expect(() =>
+        buildHashScanVerificationPayload({
+          address: guardAddr,
+          creationTransactionHash: '0x1234',
+        }),
+      ).toThrow(/Invalid creation transaction hash/);
       expect(() => parseVerifyGuardArgs(['--dry-run'])).toThrow(/Missing required --address/);
+    });
 
-      const mockFetch = vi.fn(async () => {
-        return new Response(JSON.stringify({ result: [{ status: 'perfect' }] }), {
-          status: 200,
-        });
+    it('handles 202 async job polling, --no-poll, 409 already_verified, job error, and --check-only', async () => {
+      const guardAddr: Address = '0x000000000000000000000000000000000000dEaD';
+      const payload = buildHashScanVerificationPayload({
+        address: guardAddr,
+        network: 'testnet',
       });
-      const submitRes = await submitHashScanVerification(
-        payload,
-        mockFetch as unknown as typeof fetch,
+
+      // 1. 202 + polling (incomplete -> exact_match)
+      let pollCalls = 0;
+      const asyncFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'POST') {
+          expect(url).toBe(`https://sourcify.dev/server/v2/verify/296/${guardAddr}`);
+          return new Response(JSON.stringify({ verificationId: 'job-123' }), { status: 202 });
+        }
+        pollCalls += 1;
+        expect(url).toBe('https://sourcify.dev/server/v2/verify/job-123');
+        if (pollCalls === 1) {
+          return new Response(
+            JSON.stringify({ isJobCompleted: false, verificationId: 'job-123' }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            isJobCompleted: true,
+            verificationId: 'job-123',
+            contract: { match: 'exact_match', chainId: '296', address: guardAddr },
+          }),
+          { status: 200 },
+        );
+      });
+
+      const sleepFn = vi.fn(async () => {});
+      const polled = await submitHashScanVerification(payload, {
+        fetchFn: asyncFetch as unknown as typeof fetch,
+        pollIntervalMs: 1,
+        sleepFn,
+      });
+      expect(polled.verified).toBe(true);
+      expect(polled.match).toBe('exact_match');
+      expect(polled.verificationId).toBe('job-123');
+      expect(pollCalls).toBe(2);
+      expect(sleepFn).toHaveBeenCalledTimes(1);
+
+      // 2. --no-poll returns immediately on 202
+      const noPollFetch = vi.fn(
+        async () => new Response(JSON.stringify({ verificationId: 'job-nopoll' }), { status: 202 }),
       );
-      expect(submitRes.status).toBe(200);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const pendingRes = await submitHashScanVerification(payload, {
+        fetchFn: noPollFetch as unknown as typeof fetch,
+        noPoll: true,
+      });
+      expect(pendingRes.verified).toBe(false);
+      expect(pendingRes.pending).toBe(true);
+      expect(pendingRes.verificationId).toBe('job-nopoll');
+      expect(noPollFetch).toHaveBeenCalledTimes(1);
+
+      // 3. 409 already_verified treated cleanly as verified
+      const alreadyFetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              customCode: 'already_verified',
+              message: 'Contract is already verified',
+            }),
+            { status: 409 },
+          ),
+      );
+      const alreadyRes = await submitHashScanVerification(payload, {
+        fetchFn: alreadyFetch as unknown as typeof fetch,
+      });
+      expect(alreadyRes.verified).toBe(true);
+      expect(alreadyRes.alreadyVerified).toBe(true);
+      expect(alreadyRes.status).toBe(409);
+
+      // 4. Job failure surfaces error.customCode + error.message
+      const failJobFetch = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          return new Response(JSON.stringify({ verificationId: 'job-fail' }), { status: 202 });
+        }
+        return new Response(
+          JSON.stringify({
+            isJobCompleted: true,
+            verificationId: 'job-fail',
+            error: {
+              customCode: 'no_match',
+              message: 'Compiled bytecode did not match deployed bytecode',
+            },
+          }),
+          { status: 200 },
+        );
+      });
+      await expect(
+        submitHashScanVerification(payload, {
+          fetchFn: failJobFetch as unknown as typeof fetch,
+          pollIntervalMs: 0,
+        }),
+      ).rejects.toThrow(/\[no_match\]: Compiled bytecode did not match/);
+
+      // 5. HTTP 400 error surfaces cleanly
+      const badReqFetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ customCode: 'invalid_parameter', message: 'Bad compilerVersion' }),
+            { status: 400 },
+          ),
+      );
+      await expect(
+        submitHashScanVerification(payload, {
+          fetchFn: badReqFetch as unknown as typeof fetch,
+        }),
+      ).rejects.toThrow(/HTTP 400.*\[invalid_parameter\]: Bad compilerVersion/);
+
+      // 6. --check-only lookup (200 verified & 404 unverified)
+      const checkOkFetch = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ match: 'match', chainId: '296', address: guardAddr }), {
+            status: 200,
+          }),
+      );
+      const okCheck = await checkSourcifyContractStatus({
+        address: guardAddr,
+        network: 'testnet',
+        fetchFn: checkOkFetch as unknown as typeof fetch,
+      });
+      expect(okCheck.verified).toBe(true);
+      expect(okCheck.match).toBe('match');
+
+      const check404Fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+      const missCheck = await checkSourcifyContractStatus({
+        address: guardAddr,
+        network: 'testnet',
+        fetchFn: check404Fetch as unknown as typeof fetch,
+      });
+      expect(missCheck.verified).toBe(false);
+      expect(missCheck.match).toBeNull();
     });
   });
 
@@ -716,18 +923,34 @@ interface Leaf {}`,
       expect(hcs14.stderr).toBe('');
       expect(hcs14.json.dryRun).toBe(true);
       expect(hcs14.json.brokerUrl).toBe(DEFAULT_HOL_BROKER_URL);
-      expect((hcs14.json.payload as Record<string, unknown>).alias).toBe('assay-price-referee');
+      const hcs14Payload = hcs14.json.payload as Record<string, unknown>;
+      expect(hcs14Payload.communicationProtocol).toBe('a2a');
+      expect(hcs14Payload.registry).toBe(DEFAULT_HOL_REGISTRY);
+      expect((hcs14Payload.profile as Record<string, unknown>).alias).toBe('assay-price-referee');
+      expect((hcs14Payload.profile as Record<string, unknown>).type).toBe(1);
 
+      const creationTx = `0x${'11'.repeat(32)}`;
       const verify = await runScriptDryRun('scripts/verify-guard-hashscan.ts', [
-        '--address',
-        '0x1111111111111111111111111111111111111111',
         '--dry-run',
+        '--address',
+        '0x000000000000000000000000000000000000dEaD',
+        '--network',
+        'testnet',
+        '--creation-tx',
+        creationTx,
       ]);
       expect(verify.stderr).toBe('');
       expect(verify.json.dryRun).toBe(true);
-      expect(verify.json.chainId).toBe(295);
+      expect(verify.json.baseUrl).toBe(DEFAULT_SOURCIFY_BASE_URL);
+      expect(verify.json.endpoint).toBe(
+        'https://sourcify.dev/server/v2/verify/296/0x000000000000000000000000000000000000dEaD',
+      );
+      expect(verify.json.chainId).toBe(296);
       expect(verify.json.evmVersion).toBe('prague');
       expect(verify.json.compilerVersion).toBe(DEFAULT_SOLC_VERSION);
+      expect(verify.json.contractIdentifier).toBe('src/AssayGuard.sol:AssayGuard');
+      expect(verify.json.creationTransactionHash).toBe(creationTx);
+      expect(verify.json.foundryCommand).toContain('--root contracts --chain-id 296 --verifier sourcify');
       expect(verify.json.sourceKeys).toEqual([
         'src/AssayGuard.sol',
         'src/interfaces/IAssayGuard.sol',
@@ -747,6 +970,191 @@ interface Leaf {}`,
       expect(buy.json.maxAmountUsdcRaw).toBe('50000');
       expect((buy.json.plannedHcsMessage as Record<string, unknown>).type).toBe('cost');
       expect(Number(buy.json.plannedHcsBytes)).toBeLessThanOrEqual(HCS_MAX_MESSAGE_BYTES);
+
+      const ensStatus = await runScriptDryRun('scripts/update-ens-status.ts', [
+        '--dry-run',
+        '--name',
+        'referee.assay.eth',
+        '--resolver',
+        '0x000000000000000000000000000000000000dEaD',
+        '--status',
+        'ok',
+        '--reason',
+        'OK',
+        '--snapshot-id',
+        'sn-0042',
+      ]);
+      expect(ensStatus.stderr).toBe('');
+      expect(ensStatus.json.dryRun).toBe(true);
+      expect(ensStatus.json.chain).toBe('sepolia');
+      expect(ensStatus.json.value).toBe('ok:OK:sn-0042');
+      expect(String(ensStatus.json.calldata)).toMatch(/^0xc7279f88/);
     }, 30_000);
+  });
+
+  describe('scripts/update-ens-status.ts (Sepolia delegated agent-status updater)', () => {
+    const exampleRpc = 'https://fixture-user:fixture-pass@rpc.example/fixture-path?token=fixture-query';
+    const statusArgs = ['--name', 'referee.assay.eth', '--resolver', '0x000000000000000000000000000000000000dEaD'];
+
+    it('keeps custom RPC credentials out of dry-run output, command templates, and argument errors', async () => {
+      const { stdout, stderr, json } = await runScriptDryRun('scripts/update-ens-status.ts', [
+        ...statusArgs, '--rpc-url', exampleRpc, '--dry-run',
+      ]);
+      expect(stdout + stderr).not.toMatch(/fixture-(user|pass|path|query)/);
+      expect(json.castSendTemplate).toContain('--rpc-url "$SEPOLIA_RPC_URL"');
+      expect(() => buildEnsStatusUpdatePlan(parseEnsStatusCliArgs([
+        ...statusArgs, '--rpc-url', 'fixture-path',
+      ]))).toThrow(/^Invalid rpcUrl URL$/);
+    });
+
+    it('requires deployed bytecode before sending and reports failures without RPC diagnostics', async () => {
+      const plan = buildEnsStatusUpdatePlan(parseEnsStatusCliArgs([...statusArgs, '--rpc-url', exampleRpc]));
+      const walletClient = { account: { address: zeroAddress }, sendTransaction: vi.fn() };
+      const publicClient = {
+        getCode: vi.fn().mockResolvedValue(undefined),
+        call: vi.fn(),
+        waitForTransactionReceipt: vi.fn(),
+        getEnsText: vi.fn(),
+      };
+      await expect(executeEnsStatusUpdate(plan, { publicClient, walletClient })).rejects.toThrow(/no (deployed )?(byte)?code/i);
+      expect(publicClient.getCode).toHaveBeenCalledWith({ address: plan.resolver });
+      expect(publicClient.call).not.toHaveBeenCalled();
+      expect(walletClient.sendTransaction).not.toHaveBeenCalled();
+
+      publicClient.getCode.mockRejectedValue(new Error('Request failed for ' + exampleRpc));
+      const failure = await executeEnsStatusUpdate(plan, { publicClient, walletClient }).catch(e => e);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.message).not.toContain('fixture-');
+    });
+
+    it('rejects a successful receipt when the ENS record at that block differs from the intended value', async () => {
+      const plan = buildEnsStatusUpdatePlan(parseEnsStatusCliArgs(statusArgs));
+      const txHash = `0x${'ab'.repeat(32)}` as Hex;
+      const publicClient = {
+        getCode: vi.fn().mockResolvedValue('0x6000'),
+        call: vi.fn(),
+        waitForTransactionReceipt: vi.fn().mockResolvedValue({ status: 'success', blockNumber: 23n }),
+        getEnsText: vi.fn().mockResolvedValue('old status'),
+      };
+      const walletClient = { account: { address: zeroAddress }, sendTransaction: vi.fn().mockResolvedValue(txHash) };
+      await expect(executeEnsStatusUpdate(plan, { publicClient, walletClient })).rejects.toThrow(new RegExp(txHash));
+      expect(publicClient.getEnsText).toHaveBeenCalledWith({
+        name: plan.name,
+        key: AGENT_STATUS_KEY,
+        universalResolverAddress: ENSV2_SEPOLIA.universalResolver,
+        blockNumber: 23n,
+      });
+    });
+
+    it('encodes exact setText calldata, rejects *OWNER* --key-env, and rejects zero resolver in live mode', () => {
+      const opts = parseEnsStatusCliArgs([
+        '--dry-run',
+        '--name',
+        'referee.assay.eth',
+        '--resolver',
+        '0x000000000000000000000000000000000000dEaD',
+        '--status',
+        'ok',
+        '--reason',
+        'OK',
+        '--snapshot-id',
+        'sn-0042',
+      ]);
+      const plan = buildEnsStatusUpdatePlan(opts);
+      expect(plan.keyEnv).toBe(DEFAULT_AGENT_KEY_ENV);
+      expect(plan.value).toBe('ok:OK:sn-0042');
+      expect(plan.calldata.startsWith('0xc7279f88')).toBe(true);
+
+      const decoded = decodeFunctionData({
+        abi: PERMISSIONED_RESOLVER_ABI,
+        data: plan.calldata,
+      });
+      expect(decoded.functionName).toBe('setText');
+      expect(decoded.args[1]).toBe(AGENT_STATUS_KEY);
+      expect(decoded.args[2]).toBe('ok:OK:sn-0042');
+
+      expect(() =>
+        parseEnsStatusCliArgs([
+          '--name',
+          'referee.assay.eth',
+          '--key-env',
+          'MAINNET_OWNER_PRIVATE_KEY',
+        ]),
+      ).toThrow(/owner/i);
+
+      expect(() =>
+        buildEnsStatusUpdatePlan({
+          name: 'referee.assay.eth',
+          resolver: zeroAddress,
+          status: 'ok',
+          reason: 'OK',
+          snapshotId: 'sn-0042',
+          rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+          keyEnv: DEFAULT_AGENT_KEY_ENV,
+          dryRun: false,
+          help: false,
+        }),
+      ).toThrow(/Zero address/);
+    });
+
+    it('simulates before broadcasting and aborts cleanly when PermissionedResolver reverts', async () => {
+      const agentAddress = privateKeyToAccount(generatePrivateKey()).address;
+      const plan = buildEnsStatusUpdatePlan({
+        name: 'trader.assay.eth',
+        resolver: '0x000000000000000000000000000000000000bEEF',
+        status: 'warn',
+        reason: 'GAP_WARN',
+        snapshotId: 'sn-0099',
+        rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
+        keyEnv: DEFAULT_AGENT_KEY_ENV,
+        dryRun: false,
+        help: false,
+      });
+
+      const sendMock = vi.fn();
+      await expect(
+        executeEnsStatusUpdate(plan, {
+          publicClient: {
+            getCode: vi.fn().mockResolvedValue('0x6000'),
+            getEnsText: vi.fn(),
+            call: vi.fn(async () => {
+              throw new Error('AccessControlUnauthorizedAccount');
+            }),
+            waitForTransactionReceipt: vi.fn(),
+          },
+          walletClient: {
+            account: { address: agentAddress },
+            sendTransaction: sendMock,
+          },
+        }),
+      ).rejects.toThrow(/grantSetterRoles/i);
+      expect(sendMock).not.toHaveBeenCalled();
+
+      const fakeTxHash = `0x${'ab'.repeat(32)}` as Hex;
+      const callMock = vi.fn(async () => '0x');
+      const liveRes = await executeEnsStatusUpdate(plan, {
+        publicClient: {
+          getCode: vi.fn().mockResolvedValue('0x6000'),
+          getEnsText: vi.fn().mockResolvedValue(plan.value),
+          call: callMock,
+          waitForTransactionReceipt: vi.fn(async () => ({
+            status: 'success',
+            blockNumber: 7_654_321n,
+          })),
+        },
+        walletClient: {
+          account: { address: agentAddress },
+          sendTransaction: vi.fn(async () => fakeTxHash),
+        },
+      });
+
+      expect(callMock).toHaveBeenCalledTimes(1);
+      expect(liveRes.dryRun).toBe(false);
+      if (!liveRes.dryRun) {
+        expect(liveRes.txHash).toBe(fakeTxHash);
+        expect(liveRes.blockNumber).toBe('7654321');
+        expect(liveRes.etherscanUrl).toBe(`https://sepolia.etherscan.io/tx/${fakeTxHash}`);
+      }
+    });
   });
 });

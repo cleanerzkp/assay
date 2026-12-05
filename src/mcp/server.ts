@@ -23,6 +23,19 @@ export interface McpHandlerDeps {
     snapshot: SignedSnapshot,
     expectedSigner?: Address | null,
   ) => Promise<ReplayCheckResult>;
+  resolveEnsSigner?: (ensName: string) => Promise<{
+    name: string;
+    resolved: boolean;
+    signerAddress: Address | null;
+  }>;
+  getSnapshotById?: (id: string) => SignedSnapshot | null;
+}
+
+function toolError(error: string) {
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: JSON.stringify({ error }) }],
+  };
 }
 
 function isSignedSnapshotShape(value: unknown): value is SignedSnapshot {
@@ -136,7 +149,13 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
         amountIn: z
           .number()
           .positive()
+          .optional()
           .describe('Input amount in human units (HBAR when sellHbar=true, USDC when false)'),
+        amountHbar: z
+          .number()
+          .positive()
+          .optional()
+          .describe('Alias for amountIn when selling HBAR'),
       },
       annotations: {
         readOnlyHint: true,
@@ -144,7 +163,18 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
         idempotentHint: true,
       },
     },
-    async ({ sellHbar, amountIn }) => {
+    async ({ sellHbar, amountIn, amountHbar }) => {
+      if (amountHbar !== undefined && !sellHbar) {
+        return toolError('amountHbar is only valid when selling HBAR. Use amountIn for USDC.');
+      }
+      if (amountHbar !== undefined && amountIn !== undefined && amountHbar !== amountIn) {
+        return toolError('amountIn and amountHbar must match when both are supplied.');
+      }
+      const effectiveAmount = amountIn ?? amountHbar;
+      if (effectiveAmount === undefined) {
+        return toolError('Provide a positive amountIn, or amountHbar when selling HBAR.');
+      }
+
       const preview = await deps.getPreviewSnapshot();
       if (!preview) {
         return {
@@ -162,7 +192,7 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
 
       const result = evaluateTradeCheck(
         preview,
-        { sellHbar, amountIn },
+        { sellHbar, amountIn: effectiveAmount },
         {
           guardMaxGapBps: deps.config.guardMaxGapBps,
           guardFloorBps: deps.config.guardFloorBps,
@@ -190,11 +220,25 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
       inputSchema: {
         snapshot: z
           .any()
+          .optional()
           .describe('Signed Assay snapshot JSON object to verify and replay'),
+        snapshotId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional stored Assay snapshot ID to fetch and replay'),
         expectedSigner: z
           .string()
           .optional()
           .describe('Optional expected 0x EVM signer address (e.g. from ENS)'),
+        ensName: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            'Optional ENSv2 name whose addr(60) signer address is resolved and checked against the snapshot',
+          ),
       },
       annotations: {
         readOnlyHint: true,
@@ -202,16 +246,61 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
         idempotentHint: true,
       },
     },
-    async ({ snapshot, expectedSigner }) => {
-      if (!isSignedSnapshotShape(snapshot)) {
+    async ({ snapshot, snapshotId, expectedSigner, ensName }) => {
+      let targetSnapshot: SignedSnapshot | null = null;
+      if (snapshot !== undefined) {
+        if (!isSignedSnapshotShape(snapshot)) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error:
+                    'Invalid snapshot payload: expected signed snapshot object with id, oracle, pool, gapBps, sig, signer, and digest.',
+                }),
+              },
+            ],
+          };
+        }
+        targetSnapshot = snapshot;
+      } else if (typeof snapshotId === 'string' && snapshotId.trim() !== '') {
+        if (!deps.getSnapshotById) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error: 'Stored snapshot lookup by snapshotId is unavailable on this MCP handler.',
+                }),
+              },
+            ],
+          };
+        }
+        const lookedUp = deps.getSnapshotById(snapshotId.trim());
+        if (!lookedUp || !isSignedSnapshotShape(lookedUp)) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error: `Snapshot "${snapshotId.trim()}" not found.`,
+                }),
+              },
+            ],
+          };
+        }
+        targetSnapshot = lookedUp;
+      } else {
         return {
           isError: true,
           content: [
             {
               type: 'text',
               text: JSON.stringify({
-                error:
-                  'Invalid snapshot payload: expected signed snapshot object with id, oracle, pool, gapBps, sig, signer, and digest.',
+                error: 'Provide either a signed snapshot object or a non-empty snapshotId.',
               }),
             },
           ],
@@ -219,7 +308,9 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
       }
 
       let normalizedExpected: Address | null = null;
-      if (typeof expectedSigner === 'string' && expectedSigner.trim() !== '') {
+      let resolvedEnsName: string | null = null;
+
+      if (expectedSigner !== undefined) {
         if (!EVM_ADDRESS_REGEX.test(expectedSigner.trim())) {
           return {
             isError: true,
@@ -235,13 +326,47 @@ function createStatelessMcpServer(deps: McpHandlerDeps): McpServer {
         }
         normalizedExpected = expectedSigner.trim() as Address;
       }
+      if (ensName !== undefined) {
+        if (!deps.resolveEnsSigner) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error: 'ENS signer resolution is unavailable on this MCP handler.',
+                }),
+              },
+            ],
+          };
+        }
+        const ensRes = await deps.resolveEnsSigner(ensName);
+        if (!ensRes.resolved || !ensRes.signerAddress) {
+          return toolError(`Could not resolve expected signer address from ENS name "${ensName}"`);
+        }
+        if (normalizedExpected && normalizedExpected.toLowerCase() !== ensRes.signerAddress.toLowerCase()) {
+          return toolError(`expectedSigner does not match the signer for ENS name "${ensName}".`);
+        }
+        normalizedExpected = ensRes.signerAddress;
+        resolvedEnsName = ensRes.name;
+      }
 
-      const result = await deps.verifyAndReplay(snapshot, normalizedExpected);
+      const result = await deps.verifyAndReplay(targetSnapshot, normalizedExpected);
+      const responsePayload = resolvedEnsName
+        ? {
+            ...result,
+            resolvedFromEns: {
+              name: resolvedEnsName,
+              signerAddress: normalizedExpected,
+            },
+          }
+        : result;
+
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify(result, null, 2),
+            text: JSON.stringify(responsePayload, null, 2),
           },
         ],
       };

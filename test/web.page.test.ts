@@ -135,15 +135,47 @@ describe('renderLivePage', () => {
     expect(html).toContain('3. Cross-rate & TWAP recompute');
     expect(html).toContain('4. Verdict match');
 
-    // Integrate Assay plate & snippet tabs
+    // Live x402 dynamic price pill & 3-gate decision strip
+    expect(html).toContain('id="x402-price-pill"');
+    expect(html).toContain('$0.01 USDC');
+    expect(html).toContain('$0.02 USDC surge');
+    expect(html).toContain('id="gate-oracle"');
+    expect(html).toContain('id="gate-bounds"');
+    expect(html).toContain('id="gate-guard"');
+
+    // Disabled cursor semantics + aria-busy icon-label preservation
+    expect(html).toContain('btn-label');
+    expect(html).toContain('aria-busy');
+    expect(html).toContain('cursor: not-allowed;');
+    expect(html).toContain('.btn[aria-busy="true"]:disabled');
+
+    // Integrate Assay plate & snippet tabs (standalone Agent Kit v4 Policy)
     expect(html).toContain('Integrate Assay (x402 &amp; Agent Kit v4)');
     expect(html).toContain('cURL 402');
     expect(html).toContain('x402 Buyer TS');
     expect(html).toContain('Agent Kit v4 Policy');
+    expect(html).toContain("import { Client } from '@hiero-ledger/sdk';");
     expect(html).toContain("import { HederaAgentAPI, ToolDiscovery } from '@hashgraph/hedera-agent-kit';");
+    expect(html).toContain("import { createHederaX402Fetch } from './src/x402/buyer.js';");
+    expect(html).toContain("import { AssayAuditHook, AssayPriceIntegrityPolicy, assayPlugin } from './src/plugin/index.js';");
+    expect(html).toContain('new AssayAuditHook({ policy })');
     expect(html).toContain('AssayPriceIntegrityPolicy');
     expect(html).toContain('createHederaX402Fetch');
     expect(html).toContain('https://assay.example.com/v1/integrity/HBAR');
+
+    // Agent permissions and trust boundaries matrix + fleet EAC scope & live actions
+    expect(html).toContain('id="permissions-matrix"');
+    expect(html).toContain('Agent permissions and scope');
+    expect(html).toContain('External x402 buyers');
+    expect(html).toContain('fleet-referee-last');
+    expect(html).toContain('fleet-trader-last');
+    expect(html).toContain('updateFleetLiveActions');
+    expect(html).toContain('Price referee - EIP-712 signer and x402 seller');
+    expect(html).toContain('Treasury operator - Guarded SaucerSwap trader');
+    expect(html).toContain('EAC scope:');
+    expect(html).toContain('agent-status only');
+    expect(html).toContain('readOnlyHint: true');
+    expect(html).toContain('Zero tools');
   });
 
   it('includes NumberFlow rolling digits and fixes all 4 live browser audit issues', () => {

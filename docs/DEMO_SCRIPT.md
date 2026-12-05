@@ -1,7 +1,7 @@
 # Assay — 3:00 ETHGlobal Demo Script & Recording Checklist
 
 > **Target Runtime:** Exactly **3:00 (180 seconds)** at **1x real speed**
-> **Spoken Word Count:** ~423 words (**~141 words per minute** — natural human pace with clean click pauses)
+> **Spoken Word Count:** 393 whitespace words (**~131 wpm**; ~140+ spoken syllables/min including `0.0.x` IDs — comfortable human pace with click pauses)
 > **Style:** Live screen capture, own human voice, crisp 1080p browser/terminal layout
 
 ---
@@ -17,13 +17,13 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 5. **Tab 5 — Testnet `GapTooWide` Revert (HashScan):** Hedera testnet revert transaction (`0x...` / `GapTooWide`) `[PENDING SATURDAY]`.
 6. **Terminal Window (clean split/overlay):** Positioned with two clean non-secret commands ready:
    - `./node_modules/.bin/tsx scripts/buy-assay-snapshot.ts` (or pre-run live output + HTTP `402` header inspect)
-   - `./node_modules/.bin/vitest run test/plugin.policy.test.ts test/plugin.tool.test.ts` (or clean Agent Kit v4 demo output showing `AssayPriceIntegrityPolicy` blocking an unsafe swap)
+   - `./node_modules/.bin/vitest run test/plugin.policy.test.ts test/plugin.tool.test.ts test/plugin.hook.test.ts` (or clean Agent Kit v4 demo output showing `AssayPriceIntegrityPolicy` blocking an unsafe swap with `AssayAuditHook` telemetry)
 
 ---
 
 ## Timed Shot List & Spoken Script (0:00 – 3:00)
 
-### 0:00 – 0:20 · Hook & Thesis (20s · ~51 words)
+### 0:00 – 0:20 · Hook & Thesis (20s · 53 words)
 
 - **Visual Action:**
   - `0:00` Start on **Tab 1 (`https://assay.assayhbar.com`)** showing the top **Calibration Bench** hero (`OK` verdict seal, live prices, Vernier divergence ruler).
@@ -33,19 +33,19 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 0:20 – 0:55 · ENSv2 Identity, Divergence Gauge & 1-Click Mirror Node Replay (35s · ~83 words)
+### 0:20 – 0:55 · ENSv2 Identity, Divergence Gauge & 1-Click Mirror Node Replay (35s · 84 words)
 
 - **Visual Action:**
   - `0:20` Scroll slightly or point to **ENS identity and fleet trace** (`referee.*` and `trader.*` subnames, ENSIP-25/31 records) resolved live via `Resolve name`.
-  - `0:28` Click `120 bps Warn` and `180 bps Revert` in **Calibration inspector** (NumberFlow digits roll cleanly; needle and active zone shift; `Calibration preview` pill appears), then click `Live reading` to restore real state.
+  - `0:28` Click `120 bps Warn` and `180 bps Revert` in **Calibration inspector** (NumberFlow digits roll cleanly; needle and active zone shift; `Calibration preview` tag appears; `#x402-price-pill` flips from `$0.01 USDC` to `$0.02 USDC surge`; the 3-gate strip `Oracle Fresh` / `Bounds Clear` / `Guard <= 150 bps` flips to `REVERT GapTooWide`), then click `Live reading` to restore real state.
   - `0:38` Click **Replay at block** (`#replay-btn`) under **Cryptographic proof and block replay**; watch the 4-step verification stepper complete (`1. EIP-712 digest & signer` -> `2. Mirror Node block read` -> `3. Cross-rate & TWAP recompute` -> `4. Verdict match`).
   - `0:49` Click the shareable `/r/<id>` link (opening **Tab 2** with the **Pinned snapshot replay** banner at the top).
 - **Spoken Script:**
-  > "Starting from our Sepolia ENSv2 name alone, the live instrument resolves our referee signer, trader account, and HCS topic with zero hard-coded addresses. The divergence gauge compares Chainlink HBAR over USDC, SaucerSwap's thirty-minute TWAP, and Supra live. In the calibration inspector, I can preview warn and revert bands, return to live reading, and click Replay at block. Assay checks the EIP-712 signature, queries Hedera Mirror Node at that exact block, recomputes every gap, and generates a shareable `/r/` proof link."
+  > "Starting from our Sepolia ENSv2 name alone, the live instrument resolves our referee signer, trader account, and HCS topic with zero hard-coded addresses. The gauge compares Chainlink HBAR over USDC, SaucerSwap's thirty-minute TWAP, and Supra live. In the calibration inspector, I preview warn and revert bands — watch the x402 pill flip to two-cent surge and the three-gate strip flag GapTooWide — then return to live reading and click Replay at block, checking EIP-712, Mirror Node history, and our shareable `/r/` proof link."
 
 ---
 
-### 0:55 – 1:25 · Live x402 Paid Verdict & HCS Ledger (30s · ~68 words)
+### 0:55 – 1:25 · Live x402 Paid Verdict & HCS Ledger (30s · 58 words)
 
 - **Visual Action:**
   - `0:55` Bring **Terminal Window** to focus showing an unauthenticated probe returning HTTP `402 Payment Required` (`0.01 USDC` (`10000` raw) to `0.0.10976821`), followed by running the 5-line x402 buyer script receiving a fresh `200 OK` signed snapshot.
@@ -55,10 +55,10 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 1:25 – 2:00 · Test-a-Trade Simulator & HashScan `AssayGuard.sol` Proof (35s · ~80 words)
+### 1:25 – 2:00 · Test-a-Trade Simulator & HashScan `AssayGuard.sol` Proof (35s · 78 words)
 
 - **Visual Action:**
-  - `1:25` Return to **Tab 1**, scroll to **Test-a-trade guard simulator**. Click preset chip `$10 cap` -> `ALLOW` shield appears with Guard Floor Comparison bars (`Spot Expected`, `Spot Quote Floor`, `Oracle Floor`, `Effective Min Out`).
+  - `1:25` Return to **Tab 1**, scroll to **Test-a-trade guard simulator**. Click preset chip `$10 cap` -> `ALLOW` shield appears with Guard floor comparison bars (`Spot expected`, `minOutQuote`, `Oracle -1.3%`, `Effective max`).
   - `1:36` Click preset chip `$25 over-cap` -> `REVERT` (`SizeLimit`) shield appears immediately.
   - `1:44` Switch to **Tab 4 (HashScan Verified `AssayGuard.sol` + Allowed Mainnet Swap tx)**, pause 3s on `TradeExecuted`.
   - `1:52` Switch to **Tab 5 (HashScan Hedera testnet `GapTooWide` Revert tx)**, pause 3s on the revert status (`GapTooWide`).
@@ -67,17 +67,17 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 2:00 – 2:30 · Hedera Agent Kit v4 Policy Plugin & Public Clearinghouse Books (30s · ~71 words)
+### 2:00 – 2:30 · Hedera Agent Kit v4 Policy Plugin & Public Clearinghouse Books (30s · 53 words)
 
 - **Visual Action:**
-  - `2:00` Focus **Tab 1** **Integrate Assay (x402 & Agent Kit v4)** plate, click the `Agent Kit v4 Policy` tab (`AssayPriceIntegrityPolicy` + `createAssayPlugin`), or briefly flash the clean terminal run of `AssayPriceIntegrityPolicy` blocking `saucerswap_swap_tool` on `warn`/`halt` alongside `AssayCheckTool` (`assay_check_tool`).
+  - `2:00` Focus **Tab 1** **Integrate Assay (x402 & Agent Kit v4)** plate, click the `Agent Kit v4 Policy` tab (`AssayPriceIntegrityPolicy` + `AssayAuditHook` + `assayPlugin`), or briefly flash the clean terminal run of `AssayPriceIntegrityPolicy` blocking `saucerswap_swap_tool` on `warn`/`halt` alongside `AssayCheckTool` (`assay_check_tool`) and `AssayAuditHook` timing logs.
   - `2:15` Scroll smoothly to **Public clearinghouse books and shadow decisions** (`Revenue`, `Costs`, `Net`, `Runway`, HCS ledger rows, and `All cycles` vs `Trades only` toggle).
 - **Spoken Script:**
-  > "Any Hedera Agent Kit version-four agent can adopt Assay directly. Our `AssayPriceIntegrityPolicy` wraps SaucerSwap swap tools and fails closed whenever the verdict returns warn, halt, stale, or an invalid signature, while `AssayCheckTool` exposes `assay_check_tool` for pre-trade inspection. Back on the instrument, public clearinghouse books display live revenue, costs, runway, and the last fifty shadow decisions — including every hold when spreads widen or runway drops."
+  > "Any Hedera Agent Kit version-four agent can adopt Assay directly. `AssayPriceIntegrityPolicy` fails closed on SaucerSwap swaps during warn, halt, or bad signatures, `AssayAuditHook` logs non-blocking telemetry, and `AssayCheckTool` runs pre-trade checks. Back on the instrument, clearinghouse books show live revenue, costs, runway, and the last fifty shadow decisions — including every hold."
 
 ---
 
-### 2:30 – 2:50 · Architecture, Key Isolation & Property Verification (20s · ~48 words)
+### 2:30 – 2:50 · Architecture, Key Isolation & Property Verification (20s · 45 words)
 
 - **Visual Action:**
   - `2:30` Show the crisp Mermaid architecture & Key Separation table in **GitHub `README.md`** (or `VERIFICATION.md` summary table) highlighting `Owner` off-server vs `Trader` vs `Referee`, plus `42` Foundry tests + `10 / 10` mutants caught.
@@ -86,7 +86,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 ---
 
-### 2:50 – 3:00 · Closing URL & ENSv2 Name (10s · ~22 words)
+### 2:50 – 3:00 · Closing URL & ENSv2 Name (10s · 22 words)
 
 - **Visual Action:**
   - `2:50` Return to **Tab 1 (`https://assay.assayhbar.com`)** hero header, optionally toggle **Dark mode** smoothly with View Transitions (`#theme-toggle`) on the final beat so the brand hallmark + ENSv2 name fill the frame cleanly.

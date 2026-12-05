@@ -3,13 +3,24 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { EVM_ADDRESS_REGEX, HEDERA_ACCOUNT_ID_REGEX } from '../src/config.js';
+import { getUsdcAssetId } from '../src/x402/index.js';
 
 export const DEFAULT_HOL_BROKER_URL = 'https://hol.org/registry/api/v1/register';
+export const DEFAULT_HOL_REGISTRY = 'hashgraph-online';
+export const DEFAULT_HOL_COMMUNICATION_PROTOCOL = 'a2a' as const;
+/** HCS-11 `ProfileType.AI_AGENT = 1` */
+export const HCS11_PROFILE_TYPE_AI_AGENT = 1 as const;
+/** HCS-11 `AIAgentType.AUTONOMOUS = 1` */
+export const HCS11_AI_AGENT_TYPE_AUTONOMOUS = 1 as const;
+/** HCS-11 `AIAgentCapability`: DATA_INTEGRATION (8), MARKET_INTELLIGENCE (9), TRANSACTION_ANALYTICS (10) */
+export const HCS11_DEFAULT_CAPABILITY_CODES = [8, 9, 10] as const;
+
 export const DEFAULT_ASSAY_BASE_URL = 'https://assay.assayhbar.com';
 export const DEFAULT_ASSAY_MAINNET_ACCOUNT_ID = '0.0.10976821';
 export const DEFAULT_ASSAY_MAINNET_HCS_TOPIC_ID = '0.0.10976874';
 export const DEFAULT_ASSAY_REFEREE_SIGNER =
   '0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd';
+export const DEFAULT_ASSAY_MODEL = 'claude-sonnet-4-5';
 export const DEFAULT_HCS14_PROTOCOLS = ['x402', 'mcp', 'a2a', 'hcs-14'] as const;
 export const DEFAULT_HCS14_CAPABILITIES = [
   'price-integrity-oracle',
@@ -28,42 +39,71 @@ const httpsUrlSchema = z
     message: 'URL must use https://',
   });
 
-/** Zod schema validating Assay's HOL Registry Broker HCS-14 registration payload. */
-export const Hcs14RegistrationSchema = z.object({
-  name: z.string().trim().min(1).max(120),
+/** Zod schema for HCS-11 `ProfileType.AI_AGENT` profile inside HOL `AgentRegistrationRequest`. */
+export const Hcs11ProfileSchema = z.object({
+  version: z.literal('1.0'),
+  type: z.literal(HCS11_PROFILE_TYPE_AI_AGENT),
+  display_name: z.string().trim().min(1).max(120),
   alias: z
     .string()
     .trim()
     .min(1)
     .max(120)
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'Alias must be lowercase alphanumeric/hyphens'),
-  description: z.string().trim().min(1).max(500),
-  network: z.enum(['hedera:mainnet', 'hedera:testnet']),
-  accountId: z
-    .string()
-    .trim()
-    .regex(HEDERA_ACCOUNT_ID_REGEX, 'Expected Hedera 0.0.x account ID'),
-  hcsTopicId: z
-    .string()
-    .trim()
-    .regex(HEDERA_ACCOUNT_ID_REGEX, 'Expected Hedera 0.0.x HCS topic ID'),
-  refereeSigner: z
-    .string()
-    .trim()
-    .regex(EVM_ADDRESS_REGEX, 'Expected 0x EVM address for refereeSigner'),
+  bio: z.string().trim().min(1).max(500),
+  aiAgent: z.object({
+    type: z.literal(HCS11_AI_AGENT_TYPE_AUTONOMOUS),
+    model: z.string().trim().min(1).max(120),
+    capabilities: z.array(z.number().int().nonnegative()).min(1),
+    creator: z.string().trim().min(1).max(120),
+  }),
+  properties: z.object({
+    tags: z.array(z.string().trim().min(1)).min(1),
+  }),
+});
+
+/**
+ * Zod schema validating Assay's HOL Registry Broker `AgentRegistrationRequest` payload
+ * (`@hashgraphonline/standards-sdk`: `profile`, `communicationProtocol`, `registry`, `endpoint`, `metadata`).
+ */
+export const Hcs14RegistrationSchema = z.object({
+  profile: Hcs11ProfileSchema,
+  communicationProtocol: z.enum(['a2a', 'mcp']),
+  registry: z.string().trim().min(1),
   endpoint: httpsUrlSchema,
-  agentCardUrl: httpsUrlSchema,
-  mcpUrl: httpsUrlSchema,
-  erc8004RegistrationUrl: httpsUrlSchema,
-  protocols: z.array(z.string().trim().min(1)).min(1),
-  capabilities: z.array(z.string().trim().min(1)).min(1),
-  metadata: z
-    .object({
-      ensName: z.string().trim().min(1).optional(),
-      erc8004AgentId: z.string().trim().min(1).optional(),
-      guardAddress: z.string().trim().regex(EVM_ADDRESS_REGEX).optional(),
-    })
-    .optional(),
+  additionalRegistries: z.array(z.string().trim().min(1)).min(1).optional(),
+  metadata: z.object({
+    network: z.enum(['hedera:mainnet', 'hedera:testnet']),
+    accountId: z
+      .string()
+      .trim()
+      .regex(HEDERA_ACCOUNT_ID_REGEX, 'Expected Hedera 0.0.x account ID'),
+    hcsTopicId: z
+      .string()
+      .trim()
+      .regex(HEDERA_ACCOUNT_ID_REGEX, 'Expected Hedera 0.0.x HCS topic ID'),
+    refereeSigner: z
+      .string()
+      .trim()
+      .regex(EVM_ADDRESS_REGEX, 'Expected 0x EVM address for refereeSigner'),
+    x402Endpoint: httpsUrlSchema,
+    agentCardUrl: httpsUrlSchema,
+    mcpUrl: httpsUrlSchema,
+    erc8004RegistrationUrl: httpsUrlSchema,
+    protocols: z.array(z.string().trim().min(1)).min(1),
+    capabilities: z.array(z.string().trim().min(1)).min(1),
+    payment: z.object({
+      protocol: z.literal('x402'),
+      network: z.enum(['hedera:mainnet', 'hedera:testnet']),
+      asset: z.string().trim().regex(HEDERA_ACCOUNT_ID_REGEX),
+      payTo: z.string().trim().regex(HEDERA_ACCOUNT_ID_REGEX),
+      priceOkUsd: z.number().positive(),
+      priceAlertUsd: z.number().positive(),
+    }),
+    ensName: z.string().trim().min(1).optional(),
+    erc8004AgentId: z.string().trim().min(1).optional(),
+    guardAddress: z.string().trim().regex(EVM_ADDRESS_REGEX).optional(),
+  }),
 });
 
 export type Hcs14RegistrationPayload = z.infer<typeof Hcs14RegistrationSchema>;
@@ -81,8 +121,13 @@ export interface BuildHcs14PayloadOptions {
   agentCardUrl?: string;
   mcpUrl?: string;
   erc8004RegistrationUrl?: string;
+  communicationProtocol?: 'a2a' | 'mcp';
+  registry?: string;
+  additionalRegistries?: string[];
+  model?: string;
   protocols?: string[];
   capabilities?: string[];
+  capabilityCodes?: number[];
   ensName?: string;
   erc8004AgentId?: string;
   guardAddress?: string;
@@ -126,35 +171,81 @@ function normalizeCaip2Network(raw: string): 'hedera:mainnet' | 'hedera:testnet'
   throw new Error(`Unsupported network "${raw}": expected hedera:mainnet or hedera:testnet`);
 }
 
-/** Builds and Zod-validates the HOL Registry Broker HCS-14 registration payload for Assay. */
+function normalizeCommunicationProtocol(raw: string): 'a2a' | 'mcp' {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'a2a' || trimmed === 'mcp') return trimmed;
+  throw new Error(`Unsupported communicationProtocol "${raw}": expected a2a or mcp`);
+}
+
+/**
+ * Builds and Zod-validates Assay's HOL Registry Broker `AgentRegistrationRequest` payload.
+ */
 export function buildHcs14RegistrationPayload(
   opts: BuildHcs14PayloadOptions = {},
 ): Hcs14RegistrationPayload {
   const baseUrl = (opts.baseUrl ?? DEFAULT_ASSAY_BASE_URL).trim().replace(/\/+$/, '');
-  const metadataCandidate = {
-    ...(opts.ensName ? { ensName: opts.ensName } : {}),
-    ...(opts.erc8004AgentId ? { erc8004AgentId: opts.erc8004AgentId } : {}),
-    ...(opts.guardAddress ? { guardAddress: opts.guardAddress } : {}),
-  };
+  const network = opts.network ?? 'hedera:mainnet';
+  const accountId = opts.accountId ?? DEFAULT_ASSAY_MAINNET_ACCOUNT_ID;
+  const communicationProtocol = opts.communicationProtocol ?? DEFAULT_HOL_COMMUNICATION_PROTOCOL;
+  const agentCardUrl = opts.agentCardUrl ?? `${baseUrl}/.well-known/agent-card.json`;
+  const mcpUrl = opts.mcpUrl ?? `${baseUrl}/mcp`;
+  const x402Endpoint = `${baseUrl}/v1/integrity/HBAR`;
+  const defaultProtocolEndpoint = communicationProtocol === 'mcp' ? mcpUrl : agentCardUrl;
+  const endpoint = opts.endpoint ?? defaultProtocolEndpoint;
+  const displayName = opts.name ?? 'Assay';
+  const alias = opts.alias ?? 'assay-price-referee';
+  const bio =
+    opts.description ??
+    'Price referee for AI agents on Hedera: sells EIP-712 signed, block-replayable HBAR/USDC price-integrity verdicts over x402 and enforces on-chain swap safety via AssayGuard.';
+  const usdcAsset = getUsdcAssetId(network === 'hedera:testnet' ? 'testnet' : 'mainnet');
 
   const rawPayload = {
-    name: opts.name ?? 'Assay',
-    alias: opts.alias ?? 'assay-price-referee',
-    description:
-      opts.description ??
-      'Price referee for AI agents on Hedera: sells EIP-712 signed, block-replayable HBAR/USDC price-integrity verdicts over x402 and enforces on-chain swap safety via AssayGuard.',
-    network: opts.network ?? 'hedera:mainnet',
-    accountId: opts.accountId ?? DEFAULT_ASSAY_MAINNET_ACCOUNT_ID,
-    hcsTopicId: opts.hcsTopicId ?? DEFAULT_ASSAY_MAINNET_HCS_TOPIC_ID,
-    refereeSigner: opts.refereeSigner ?? DEFAULT_ASSAY_REFEREE_SIGNER,
-    endpoint: opts.endpoint ?? `${baseUrl}/v1/integrity/HBAR`,
-    agentCardUrl: opts.agentCardUrl ?? `${baseUrl}/.well-known/agent-card.json`,
-    mcpUrl: opts.mcpUrl ?? `${baseUrl}/mcp`,
-    erc8004RegistrationUrl:
-      opts.erc8004RegistrationUrl ?? `${baseUrl}/.well-known/erc8004-registration.json`,
-    protocols: opts.protocols ?? [...DEFAULT_HCS14_PROTOCOLS],
-    capabilities: opts.capabilities ?? [...DEFAULT_HCS14_CAPABILITIES],
-    ...(Object.keys(metadataCandidate).length > 0 ? { metadata: metadataCandidate } : {}),
+    profile: {
+      version: '1.0' as const,
+      type: HCS11_PROFILE_TYPE_AI_AGENT,
+      display_name: displayName,
+      alias,
+      bio,
+      aiAgent: {
+        type: HCS11_AI_AGENT_TYPE_AUTONOMOUS,
+        model: opts.model ?? DEFAULT_ASSAY_MODEL,
+        capabilities: opts.capabilityCodes ?? [...HCS11_DEFAULT_CAPABILITY_CODES],
+        creator: 'Assay',
+      },
+      properties: {
+        tags: ['hedera', 'x402', 'mcp', 'a2a', 'hcs-14', 'oracle', 'defi', 'saucerswap'],
+      },
+    },
+    communicationProtocol,
+    registry: opts.registry ?? DEFAULT_HOL_REGISTRY,
+    endpoint,
+    ...(opts.additionalRegistries && opts.additionalRegistries.length > 0
+      ? { additionalRegistries: opts.additionalRegistries }
+      : {}),
+    metadata: {
+      network,
+      accountId,
+      hcsTopicId: opts.hcsTopicId ?? DEFAULT_ASSAY_MAINNET_HCS_TOPIC_ID,
+      refereeSigner: opts.refereeSigner ?? DEFAULT_ASSAY_REFEREE_SIGNER,
+      x402Endpoint,
+      agentCardUrl,
+      mcpUrl,
+      erc8004RegistrationUrl:
+        opts.erc8004RegistrationUrl ?? `${baseUrl}/.well-known/erc8004-registration.json`,
+      protocols: opts.protocols ?? [...DEFAULT_HCS14_PROTOCOLS],
+      capabilities: opts.capabilities ?? [...DEFAULT_HCS14_CAPABILITIES],
+      payment: {
+        protocol: 'x402' as const,
+        network,
+        asset: usdcAsset,
+        payTo: accountId,
+        priceOkUsd: 0.01,
+        priceAlertUsd: 0.02,
+      },
+      ...(opts.ensName ? { ensName: opts.ensName } : {}),
+      ...(opts.erc8004AgentId ? { erc8004AgentId: opts.erc8004AgentId } : {}),
+      ...(opts.guardAddress ? { guardAddress: opts.guardAddress } : {}),
+    },
   };
 
   return Hcs14RegistrationSchema.parse(rawPayload);
@@ -169,6 +260,7 @@ export function parseRegisterHcs14Args(
   let baseUrl = DEFAULT_ASSAY_BASE_URL;
   let name: string | undefined;
   let alias: string | undefined;
+  let description: string | undefined;
   let network: 'hedera:mainnet' | 'hedera:testnet' = 'hedera:mainnet';
   let accountId: string | undefined;
   let hcsTopicId: string | undefined;
@@ -177,6 +269,10 @@ export function parseRegisterHcs14Args(
   let agentCardUrl: string | undefined;
   let mcpUrl: string | undefined;
   let erc8004RegistrationUrl: string | undefined;
+  let communicationProtocol: 'a2a' | 'mcp' | undefined;
+  let registry: string | undefined;
+  let model: string | undefined;
+  const additionalRegistries: string[] = [];
   let ensName: string | undefined;
   let erc8004AgentId: string | undefined;
   let guardAddress: string | undefined;
@@ -211,17 +307,17 @@ export function parseRegisterHcs14Args(
     const flag = eqIdx >= 0 ? raw.slice(0, eqIdx) : raw;
     const inlineVal = eqIdx >= 0 ? raw.slice(eqIdx + 1) : undefined;
 
-    const assign = (setter: (val: string) => void): boolean => {
+    const assign = (setter: (val: string) => void): void => {
       const [val, nextIdx] = readFlagValue(i, flag, inlineVal);
       setter(val);
       i = nextIdx;
-      return true;
     };
 
     if (flag === '--broker-url') { assign((v) => { brokerUrl = v; }); continue; }
     if (flag === '--base-url') { assign((v) => { baseUrl = v; }); continue; }
     if (flag === '--name') { assign((v) => { name = v; }); continue; }
     if (flag === '--alias') { assign((v) => { alias = v; }); continue; }
+    if (flag === '--description') { assign((v) => { description = v; }); continue; }
     if (flag === '--network') { assign((v) => { network = normalizeCaip2Network(v); }); continue; }
     if (flag === '--account-id') { assign((v) => { accountId = v; }); continue; }
     if (flag === '--topic-id') { assign((v) => { hcsTopicId = v; }); continue; }
@@ -230,6 +326,19 @@ export function parseRegisterHcs14Args(
     if (flag === '--agent-card-url') { assign((v) => { agentCardUrl = v; }); continue; }
     if (flag === '--mcp-url') { assign((v) => { mcpUrl = v; }); continue; }
     if (flag === '--erc8004-url') { assign((v) => { erc8004RegistrationUrl = v; }); continue; }
+    if (flag === '--communication-protocol' || flag === '--protocol') {
+      assign((v) => { communicationProtocol = normalizeCommunicationProtocol(v); });
+      continue;
+    }
+    if (flag === '--registry') { assign((v) => { registry = v; }); continue; }
+    if (flag === '--model') { assign((v) => { model = v; }); continue; }
+    if (flag === '--additional-registry') {
+      assign((v) => {
+        const trimmed = v.trim();
+        if (trimmed) additionalRegistries.push(trimmed);
+      });
+      continue;
+    }
     if (flag === '--ens-name') { assign((v) => { ensName = v; }); continue; }
     if (flag === '--erc8004-agent-id') { assign((v) => { erc8004AgentId = v; }); continue; }
     if (flag === '--guard-address') { assign((v) => { guardAddress = v; }); continue; }
@@ -242,6 +351,7 @@ export function parseRegisterHcs14Args(
     baseUrl,
     name,
     alias,
+    description,
     network,
     accountId,
     hcsTopicId,
@@ -250,6 +360,10 @@ export function parseRegisterHcs14Args(
     agentCardUrl,
     mcpUrl,
     erc8004RegistrationUrl,
+    communicationProtocol,
+    registry,
+    model,
+    ...(additionalRegistries.length > 0 ? { additionalRegistries } : {}),
     ensName,
     erc8004AgentId,
     guardAddress,
@@ -283,7 +397,7 @@ function extractUaidFromResponse(body: unknown): string | null {
   return null;
 }
 
-/** POSTs a validated HCS-14 registration payload to the HOL Registry Broker. */
+/** POSTs a validated HCS-14 `AgentRegistrationRequest` payload to the HOL Registry Broker. */
 export async function submitHcs14Registration(opts: {
   brokerUrl?: string;
   payload: Hcs14RegistrationPayload;
@@ -324,8 +438,12 @@ export async function submitHcs14Registration(opts: {
   }
 
   if (!response.ok) {
+    const authHint =
+      (response.status === 401 || response.status === 403) && !trimmedApiKey
+        ? ' (set HOL_API_KEY in environment for Registry Broker authentication)'
+        : '';
     throw new Error(
-      `HOL Registry Broker returned HTTP ${response.status}: ${typeof parsedBody === 'string' ? parsedBody : JSON.stringify(parsedBody)}`,
+      `HOL Registry Broker returned HTTP ${response.status}${authHint}: ${typeof parsedBody === 'string' ? parsedBody : JSON.stringify(parsedBody)}`,
     );
   }
 
@@ -341,17 +459,20 @@ function printUsage(): void {
   console.log(`Usage: tsx scripts/register-hcs14.ts [options]
 
 Options:
-  --broker-url <url>      HOL Registry Broker endpoint (default: ${DEFAULT_HOL_BROKER_URL})
-  --base-url <url>        Assay public HTTPS origin (default: ${DEFAULT_ASSAY_BASE_URL})
-  --network <net>         hedera:mainnet | hedera:testnet (default: hedera:mainnet)
-  --account-id <0.0.x>    Assay Trader Hedera account ID (default: ${DEFAULT_ASSAY_MAINNET_ACCOUNT_ID})
-  --topic-id <0.0.x>      Assay HCS topic ID (default: ${DEFAULT_ASSAY_MAINNET_HCS_TOPIC_ID})
-  --referee-signer <0x..> Referee EIP-712 signer address (default: ${DEFAULT_ASSAY_REFEREE_SIGNER})
-  --ens-name <name>       Optional ENSv2 name for metadata
-  --erc8004-agent-id <id> Optional ERC-8004 agent ID for metadata
-  --guard-address <0x..>  Optional AssayGuard contract address for metadata
-  --dry-run               Validate and print target broker URL and JSON payload offline
-  -h, --help              Show help`);
+  --broker-url <url>             HOL Registry Broker endpoint (default: ${DEFAULT_HOL_BROKER_URL})
+  --base-url <url>               Assay public HTTPS origin (default: ${DEFAULT_ASSAY_BASE_URL})
+  --communication-protocol <p>   a2a | mcp (default: ${DEFAULT_HOL_COMMUNICATION_PROTOCOL})
+  --registry <name>              Target registry namespace (default: ${DEFAULT_HOL_REGISTRY})
+  --additional-registry <id>     Optional extra registry target (repeatable)
+  --network <net>                hedera:mainnet | hedera:testnet (default: hedera:mainnet)
+  --account-id <0.0.x>           Assay Trader Hedera account ID (default: ${DEFAULT_ASSAY_MAINNET_ACCOUNT_ID})
+  --topic-id <0.0.x>             Assay HCS topic ID (default: ${DEFAULT_ASSAY_MAINNET_HCS_TOPIC_ID})
+  --referee-signer <0x..>        Referee EIP-712 signer address (default: ${DEFAULT_ASSAY_REFEREE_SIGNER})
+  --ens-name <name>              Optional ENSv2 name for metadata
+  --erc8004-agent-id <id>        Optional ERC-8004 agent ID for metadata
+  --guard-address <0x..>         Optional AssayGuard contract address for metadata
+  --dry-run                      Validate and print target broker URL and AgentRegistrationRequest offline
+  -h, --help                     Show help`);
 }
 
 function isCliEntrypoint(metaUrl: string): boolean {
