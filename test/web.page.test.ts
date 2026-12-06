@@ -108,7 +108,7 @@ describe('renderLivePage', () => {
     const bootstrap = { ...BASE_OPTS, initialSnapshotId: 'snapshot-1', refereeAddress: fallback };
     const form = new EventTarget();
     const input = { value: bootstrap.ensName };
-    const replay = { innerHTML: '', querySelector: () => null };
+    const replay = { innerHTML: '', style: { minHeight: '' }, querySelector: () => null };
     const elements: Record<string, unknown> = {
       'assay-bootstrap': { textContent: JSON.stringify(bootstrap) },
       'ens-form': form, 'ens-input': input, 'replay-result': replay,
@@ -152,6 +152,59 @@ describe('renderLivePage', () => {
     await settle();
     expect(requests).toHaveLength(3);
     expect(replay.innerHTML).toContain('Verified:');
+  });
+
+  it('holds the measured replay result height only while rechecking a settled proof', async () => {
+    const bootstrap = { ...BASE_OPTS, initialSnapshotId: 'snapshot-1' };
+    const btn = Object.assign(new EventTarget(), {
+      dataset: {}, disabled: false, setAttribute() {}, removeAttribute() {}, querySelector: () => null,
+    });
+    const output = {
+      innerHTML: '', style: { minHeight: '' },
+      getBoundingClientRect: () => ({ height: 729 }),
+      querySelector: (selector: string) => selector === '.replay-shell' && output.innerHTML.includes('replay-shell') ? {} : null,
+    };
+    const elements: Record<string, unknown> = {
+      'assay-bootstrap': { textContent: JSON.stringify(bootstrap) },
+      'replay-result': output, 'replay-btn': btn,
+    };
+    let verify = Promise.withResolvers<Response>();
+    const settle = () => new Promise<void>(done => setImmediate(done));
+    runInNewContext(buildClientScript(), {
+      AbortController, window: { location: { origin: bootstrap.publicBaseUrl } },
+      document: {
+        documentElement: { dataset: {} }, getElementById: (id: string) => elements[id] ?? null,
+        querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+      },
+      fetch: async (url: string) => {
+        if (url.startsWith('/v1/verify/')) return verify.promise;
+        if (url.startsWith('/v1/snapshot/')) return Response.json({ id: 'snapshot-1', status: 'ok' });
+        return Response.json({});
+      },
+    });
+    await settle();
+    expect(output.style.minHeight).toBe('');
+    verify.resolve(Response.json({ verified: true, signatureValid: true }));
+    await settle();
+    expect(output.innerHTML).toContain('Verified:');
+
+    verify = Promise.withResolvers<Response>();
+    btn.dispatchEvent(new Event('click'));
+    expect(output.innerHTML).toContain('Querying Hedera Mirror Node');
+    expect(output.innerHTML).not.toContain('Verified:');
+    expect(output.style.minHeight).toBe('729px');
+    verify.reject(new Error('Fixture unavailable'));
+    await settle();
+    expect(output.innerHTML).toContain('Replay failed:');
+    expect(output.style.minHeight).toBe('');
+  });
+
+  it('reserves the live block number and longer theme label in the initial document', () => {
+    const html = renderLivePage({ ...BASE_OPTS, initialSnapshotId: 'snapshot-1' });
+    expect(html).toContain('id="banner-replay-block" class="mono">--</span>');
+    expect(ASSAY_STYLES).toMatch(/#banner-replay-block\s*\{[^}]*display:\s*inline-block;[^}]*min-inline-size:\s*9ch;/);
+    expect(html).toContain('id="theme-toggle-label">Dark mode</span>');
+    expect(ASSAY_STYLES).toMatch(/#theme-toggle-label::after\s*\{[^}]*content:\s*"Daylight mode";[^}]*visibility:\s*hidden;/);
   });
 
   it('parses buildClientScript() cleanly with zero JavaScript syntax errors', () => {

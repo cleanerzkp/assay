@@ -1133,8 +1133,11 @@ export function buildClientScript(): string {
     replaySeq += 1;
     var mySeq = replaySeq;
 
-    setButtonBusy(btn, true, 'Replaying…');
+    setButtonBusy(btn, true);
     if (out) {
+      if (out.querySelector('.replay-shell')) {
+        out.style.minHeight = out.getBoundingClientRect().height + 'px';
+      }
       mountReplayView(
         out,
         [
@@ -1143,7 +1146,7 @@ export function buildClientScript(): string {
           { title: '3. Cross-rate & TWAP recompute', state: 'pending', meta: 'Awaiting block reads' },
           { title: '4. Verdict match', state: 'pending', meta: 'Awaiting recompute' },
         ],
-        '<div class="notice">Querying Hedera Mirror Node historical state at snapshot block…</div>',
+        '<div class="notice">Replaying… Querying Hedera Mirror Node historical state at snapshot block.</div>',
         false,
         false,
       );
@@ -1178,6 +1181,7 @@ export function buildClientScript(): string {
     } finally {
       if (mySeq === replaySeq) {
         replayController = null;
+        if (out) out.style.minHeight = '';
         setButtonBusy(btn, false, 'Replay at block');
       }
     }
@@ -1762,6 +1766,7 @@ export function buildClientScript(): string {
       setButtonBusy($('replay-btn'), false, 'Replay at block');
       var replayOutReset = $('replay-result');
       if (replayOutReset) {
+        replayOutReset.style.minHeight = '';
         replayOutReset.innerHTML = '<p class="plate-note">Click Replay at block to recompute prices directly from Hedera Mirror Node history.</p>';
       }
     }
