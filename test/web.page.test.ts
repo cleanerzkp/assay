@@ -207,6 +207,13 @@ describe('renderLivePage', () => {
     expect(ASSAY_STYLES).toMatch(/#theme-toggle-label::after\s*\{[^}]*content:\s*"Daylight mode";[^}]*visibility:\s*hidden;/);
   });
 
+  it('separates the native input amount from its dollar value and reserves mobile simulator columns', () => {
+    const narrow = ASSAY_STYLES.split('@media (max-width: 560px) {')[1] ?? '';
+    expect(narrow.match(/#sim-in-human\s*\{([^}]*)\}/)?.[1]).toContain('display: block;');
+    expect(narrow.match(/#sim-result td\.num\s*\{([^}]*)\}/)?.[1]).toMatch(/min-width:\s*[\d.]+ch;/);
+    expect(narrow.match(/\.decision-stamp-reason\s*\{([^}]*)\}/)?.[1]).toMatch(/min-block-size:\s*2lh;/);
+  });
+
   it('parses buildClientScript() cleanly with zero JavaScript syntax errors', () => {
     const script = buildClientScript();
     expect(() => new Function(script)).not.toThrow();
