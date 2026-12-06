@@ -7,9 +7,10 @@ import {
   HEDERA_ADDRESSES,
   isValidHederaAccountId,
 } from './config.js';
-import { resolveAssayEns } from './ens/index.js';
+import { resolveAssayEns, sanitizeErrorMessage, validateEnsNameInput } from './ens/index.js';
 import type { NonBlockingOutboxDrainer } from './hcs/index.js';
 import { handleMcpRequest } from './mcp/index.js';
+import { createOnChainOverviewFetcher, VERIFIED_ONCHAIN_PROOFS } from './onchain/index.js';
 import {
   buildSnapshot,
   evaluateTradeCheck,
@@ -23,10 +24,11 @@ import type {
   IAssayStore,
   IMirrorNodeClient,
   LivePageRenderOptions,
+  OnChainOverview,
   ReplayCheckResult,
   SignedSnapshot,
 } from './types.js';
-import { renderLivePage } from './web/index.js';
+import { renderAgentsPage, renderLivePage } from './web/index.js';
 import {
   buildPaymentRequiredHeader,
   createX402FacilitatorClient,
@@ -40,6 +42,7 @@ import {
 
 const FRESH_SNAPSHOT_MAX_AGE_SEC = 120;
 const MAX_JSON_BODY_BYTES = 64 * 1024; // 64 KB hard limit on POST /v1/verify & /mcp
+const MAX_CHECK_TRADE_AMOUNT = 1e15; // Well below JS .toFixed() 1e21 scientific-notation threshold
 const DEFAULT_ENS_CACHE_TTL_MS = 60_000;
 const MAX_ENS_CACHE_ENTRIES = 64;
 const DEFAULT_RATE_LIMIT_MAX_PER_MIN = 60;
@@ -65,6 +68,8 @@ export interface AssayServerDeps {
   ) => Promise<ReplayCheckResult>;
   resolveEnsFn?: (name: string) => Promise<EnsResolution>;
   renderPageFn?: (opts: LivePageRenderOptions) => string;
+  renderAgentsPageFn?: (opts: LivePageRenderOptions) => string;
+  getOnChainOverviewFn?: () => Promise<OnChainOverview>;
 }
 
 function parseBooleanQuery(raw: string | undefined, defaultValue: boolean): boolean | null {
@@ -88,6 +93,33 @@ function deriveRefereeAddress(privateKey: Hex | null | undefined): Address | nul
   }
 }
 
+async function exceedsBodyByteLimit(request: Request, maxBytes: number): Promise<boolean> {
+  const cloned = request.clone();
+  if (!cloned.body) {
+    const buf = await cloned.arrayBuffer();
+    return buf.byteLength > maxBytes;
+  }
+  const reader = cloned.body.getReader();
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await Promise.all([
+          reader.cancel().catch(() => undefined),
+          request.body?.cancel().catch(() => undefined),
+        ]);
+        return true;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function createAssayApp(deps: AssayServerDeps): Hono {
   const { config, store, mirror } = deps;
   const startedAtMs = deps.startedAtMs ?? Date.now();
@@ -103,8 +135,27 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     );
 
   const renderPage = deps.renderPageFn ?? renderLivePage;
+  const renderAgents = deps.renderAgentsPageFn ?? renderAgentsPage;
   const ensCacheTtlMs = deps.ensCacheTtlMs ?? DEFAULT_ENS_CACHE_TTL_MS;
   const rateLimitMaxPerMin = deps.rateLimitMaxPerMin ?? DEFAULT_RATE_LIMIT_MAX_PER_MIN;
+  const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
+
+  const getLedgerSummary = () =>
+    store.getLedgerSummary({
+      network: config.network,
+      hcsTopicId: config.hcsTopicId,
+      guardAddress: config.guardAddress,
+      traderAccountId: config.traderAccountId,
+      runwayDays: deps.getRunwayDays?.() ?? null,
+    });
+
+  const getOnChainOverview =
+    deps.getOnChainOverviewFn ??
+    createOnChainOverviewFetcher({
+      config,
+      refereeAddress,
+      getLatestSnapshot: () => store.getLatestSnapshot(),
+    });
 
   const rawResolveEns =
     deps.resolveEnsFn ??
@@ -144,6 +195,13 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     const bucket = rateBuckets.get(clientKey);
     if (!bucket || bucket.resetAt <= now) {
       if (rateBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        for (const [key, entry] of rateBuckets) {
+          if (entry.resetAt <= now) {
+            rateBuckets.delete(key);
+          }
+        }
+      }
+      if (rateBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
         const oldest = rateBuckets.keys().next().value;
         if (oldest !== undefined) rateBuckets.delete(oldest);
       }
@@ -158,10 +216,10 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     const xff = headers.get('x-forwarded-for');
     if (xff) {
       const first = xff.split(',')[0]?.trim();
-      if (first) return first;
+      if (first) return first.slice(0, 64);
     }
     const xRealIp = headers.get('x-real-ip')?.trim();
-    if (xRealIp) return xRealIp;
+    if (xRealIp) return xRealIp.slice(0, 64);
     return 'local';
   }
 
@@ -252,7 +310,14 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       normalizedExpected = trimmed as Address;
     }
     if (ensNameRaw && ensNameRaw.trim() !== '') {
-      const trimmedEns = ensNameRaw.trim();
+      const validatedEns = validateEnsNameInput(ensNameRaw);
+      if (!validatedEns.ok) {
+        return {
+          signer: null,
+          error: validatedEns.error,
+        };
+      }
+      const trimmedEns = validatedEns.name;
       const ens = await resolveEns(trimmedEns);
       if (!ens.resolved || !ens.signerAddress) {
         return {
@@ -298,12 +363,11 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
   );
 
   app.onError((err, c) => {
-    const message = err instanceof Error ? err.message : 'Internal server error';
-    return c.json({ error: message }, 500);
+    return c.json({ error: sanitizeErrorMessage(err) }, 500);
   });
 
   // Rate limit + 64KB body cap on RPC-backed / POST endpoints (M2)
-  for (const path of ['/v1/ens/resolve', '/v1/verify', '/v1/verify/:id', '/mcp']) {
+  for (const path of ['/v1/ens/resolve', '/v1/verify', '/v1/verify/:id', '/v1/onchain', '/mcp']) {
     app.use(path, async (c, next) => {
       if (isRateLimited(extractClientKey(c.req.raw.headers))) {
         return c.json({ error: 'Too many requests; retry shortly' }, 429);
@@ -316,8 +380,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
             413,
           );
         }
-        const cloneText = await c.req.raw.clone().arrayBuffer();
-        if (cloneText.byteLength > MAX_JSON_BODY_BYTES) {
+        if (await exceedsBodyByteLimit(c.req.raw, MAX_JSON_BODY_BYTES)) {
           return c.json(
             { error: `Payload too large (max ${MAX_JSON_BODY_BYTES} bytes)` },
             413,
@@ -336,12 +399,75 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     guardAddress: config.guardAddress,
     refereeAddress,
     traderAccountId: config.traderAccountId,
+    erc8004AgentId: config.erc8004AgentId,
   });
 
   // 1. Live Page (starts from ENS name)
   app.get('/', (c) => {
     const html = renderPage(basePageOptions());
     return c.html(html);
+  });
+
+  // 1b. Agents, MCP Docs & On-Chain Explorer Page
+  app.get('/agents', (c) => {
+    const html = renderAgents(basePageOptions());
+    return c.html(html);
+  });
+
+  // 1c. Plain-text AI Agent / LLM documentation index
+  app.get('/llms.txt', (c) => {
+    const netAddrs = HEDERA_ADDRESSES[config.network];
+    const body = [
+      '# Assay — Price Referee for AI Agents on Hedera',
+      '',
+      `> Assay compares Chainlink HBAR/USD and USDC/USD against SaucerSwap V2 30-minute TWAP (${netAddrs.poolEntityId ?? 'mainnet pool'}) and optional Supra Push Oracle V2, signs block-pinned EIP-712 verdicts over Hedera x402, and enforces swap safety on-chain through AssayGuard.sol.`,
+      '',
+      '## Human & Interactive Visualizers',
+      `- Live Instrument UI: ${baseUrl}/`,
+      `- Agents, MCP Playground & On-Chain Topology: ${baseUrl}/agents`,
+      `- Shareable Snapshot Replay: ${baseUrl}/r/<snapshotId>`,
+      '',
+      '## Stateless MCP Server (Streamable HTTP)',
+      `- Endpoint: POST ${baseUrl}/mcp (Content-Type: application/json, Accept: application/json, text/event-stream; GET returns 405)`,
+      '- Tools (all annotations.readOnlyHint = true):',
+      '  - get_integrity(asset?: "HBAR"): 5-minute delayed preview snapshot + live x402 payment details',
+      '  - check_trade(sellHbar: boolean, amountIn?: number, amountHbar?: number): AssayGuard dry-run simulation',
+      '  - verify_snapshot(snapshotId?: string, snapshot?: SignedSnapshot, expectedSigner?: string, ensName?: string): EIP-712 + Mirror Node block replay',
+      '  - get_ledger(limit?: number): Public clearinghouse books, HCS audit messages, and shadow decisions',
+      '  - resolve_agent_identity(ensName?: string): Sepolia ENSv2 fleet resolution, endpoints, and actor trust matrix',
+      '- Resources:',
+      '  - assay://integrity/hbar/preview',
+      '  - assay://ledger/summary',
+      '  - assay://onchain/topology',
+      '- Prompts:',
+      '  - pre_trade_safety_audit(sellHbar?, amountIn?)',
+      '  - verify_assay_provenance(ensName?)',
+      '',
+      '## REST, x402 & Discovery Endpoints',
+      `- Paid Fresh Verdict (x402 $0.01 USDC / $0.02 surge): GET ${baseUrl}/v1/integrity/HBAR`,
+      `- Free 5m Preview Verdict: GET ${baseUrl}/v1/preview/HBAR`,
+      `- Guard Trade Simulator: GET ${baseUrl}/v1/check-trade?sellHbar=true&amountIn=100`,
+      `- Block Replay Verification: GET ${baseUrl}/v1/verify/:id | POST ${baseUrl}/v1/verify`,
+      `- Cached On-Chain Topology & Mirror Balances: GET ${baseUrl}/v1/onchain`,
+      `- Public Clearinghouse Ledger: GET ${baseUrl}/v1/ledger`,
+      `- ENSv2 Resolver: GET ${baseUrl}/v1/ens/resolve?name=${config.ensName}`,
+      `- A2A Agent Card: GET ${baseUrl}/.well-known/agent-card.json`,
+      `- ERC-8004 Metadata: GET ${baseUrl}/.well-known/erc8004-registration.json`,
+      `- Health Check: GET ${baseUrl}/health`,
+      '',
+      '## Verified Protocol & Contract Anchors',
+      `- Network: Hedera ${config.network} (chainId ${config.hederaChainId})`,
+      `- Referee Signer: ${refereeAddress ?? 'unconfigured'}`,
+      `- Trader Account: ${config.traderAccountId ?? 'unconfigured'}`,
+      `- Configured AssayGuard: ${config.guardAddress ?? 'unconfigured'}`,
+      `- Configured HCS Audit Topic: ${config.hcsTopicId ?? 'unconfigured'}`,
+      `- ENSv2 Root Name: ${config.ensName}`,
+      `- Verified Mainnet Guard: ${VERIFIED_ONCHAIN_PROOFS.mainnetGuardEntityId} (${VERIFIED_ONCHAIN_PROOFS.mainnetGuardAddress}) — Sourcify exact_match`,
+      `- Testnet Demo Guard: ${VERIFIED_ONCHAIN_PROOFS.testnetGuardEntityId} (Allowed ${VERIFIED_ONCHAIN_PROOFS.testnetAllowedSwapTx}, GapTooWide Revert ${VERIFIED_ONCHAIN_PROOFS.testnetRevertTx})`,
+      `- Testnet ERC-8004 Identity: Agent ${VERIFIED_ONCHAIN_PROOFS.testnetErc8004AgentId} (${HEDERA_ADDRESSES.testnet.erc8004IdentityRegistry})`,
+    ].join('\n');
+    c.header('Cache-Control', 'public, max-age=60');
+    return c.text(body, 200);
   });
 
   // 2. Shareable 1-click replay page
@@ -357,6 +483,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
   // 3. Paid x402 fresh snapshot endpoint
   app.get('/v1/integrity/HBAR', async (c) => {
     if (!isValidHederaAccountId(config.traderAccountId)) {
+      c.header('Cache-Control', 'no-store');
       return c.json(
         {
           error:
@@ -370,11 +497,11 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     try {
       snapshot = await getFreshSnapshot();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      c.header('Cache-Control', 'no-store');
       return c.json(
         {
           error: 'Unable to produce fresh HBAR price-integrity snapshot',
-          detail,
+          detail: sanitizeErrorMessage(error),
         },
         503,
       );
@@ -382,7 +509,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
 
     const caip2Network = getHederaCaip2Network(config.network);
     const feePayer = await facilitator.getFeePayer(caip2Network);
-    const resourceUrl = `${config.publicBaseUrl}/v1/integrity/HBAR`;
+    const resourceUrl = `${baseUrl}/v1/integrity/HBAR`;
 
     const paymentRequired = buildPaymentRequiredHeader({
       network: config.network,
@@ -409,7 +536,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
           payTo: config.traderAccountId,
           network: caip2Network,
           snapshotStatus: snapshot.status,
-          freePreviewUrl: `${config.publicBaseUrl}/v1/preview/HBAR`,
+          freePreviewUrl: `${baseUrl}/v1/preview/HBAR`,
           accepts: paymentRequired.payload.accepts,
         },
         402,
@@ -486,15 +613,27 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       return c.json({ error: 'Snapshot not found', id }, 404);
     }
 
+    const rawExpectedSignerQuery = c.req.query('expectedSigner');
+    const rawEnsNameQuery = c.req.query('ensName');
+    if (rawExpectedSignerQuery !== undefined && rawExpectedSignerQuery.trim() === '') {
+      return c.json({ error: 'expectedSigner must not be empty when provided' }, 400);
+    }
+    if (rawEnsNameQuery !== undefined && rawEnsNameQuery.trim() === '') {
+      return c.json({ error: 'ensName must not be empty when provided' }, 400);
+    }
+
     const expected = await resolveExpectedSignerParam(
-      c.req.query('expectedSigner'),
-      c.req.query('ensName'),
+      rawExpectedSignerQuery,
+      rawEnsNameQuery,
     );
     if (expected.error) {
       return c.json({ error: expected.error }, 400);
     }
 
     const sigOnly = parseBooleanQuery(c.req.query('sigOnly'), false);
+    if (sigOnly === null) {
+      return c.json({ error: 'Invalid sigOnly query parameter; expected true or false' }, 400);
+    }
     if (sigOnly === true) {
       const sigResult = await verifySnapshotSignature(
         snapshot,
@@ -528,12 +667,37 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
       return c.json({ error: validated.error }, 400);
     }
 
+    const rawBodyExpectedSigner = obj.expectedSigner;
+    if (
+      rawBodyExpectedSigner !== undefined &&
+      rawBodyExpectedSigner !== null &&
+      (typeof rawBodyExpectedSigner !== 'string' || rawBodyExpectedSigner.trim() === '')
+    ) {
+      return c.json({ error: 'expectedSigner must be a non-empty 0x EVM address string' }, 400);
+    }
+    const rawBodyEnsName = obj.ensName;
+    if (
+      rawBodyEnsName !== undefined &&
+      rawBodyEnsName !== null &&
+      (typeof rawBodyEnsName !== 'string' || rawBodyEnsName.trim() === '')
+    ) {
+      return c.json({ error: 'ensName must be a non-empty string' }, 400);
+    }
+    const queryExpectedSigner = c.req.query('expectedSigner');
+    const queryEnsName = c.req.query('ensName');
+    if (queryExpectedSigner !== undefined && queryExpectedSigner.trim() === '') {
+      return c.json({ error: 'expectedSigner must not be empty when provided' }, 400);
+    }
+    if (queryEnsName !== undefined && queryEnsName.trim() === '') {
+      return c.json({ error: 'ensName must not be empty when provided' }, 400);
+    }
+
     const bodyExpectedSigner =
-      typeof obj.expectedSigner === 'string' ? obj.expectedSigner : undefined;
-    const bodyEnsName = typeof obj.ensName === 'string' ? obj.ensName : undefined;
+      typeof rawBodyExpectedSigner === 'string' ? rawBodyExpectedSigner : undefined;
+    const bodyEnsName = typeof rawBodyEnsName === 'string' ? rawBodyEnsName : undefined;
     const expected = await resolveExpectedSignerParam(
-      bodyExpectedSigner ?? c.req.query('expectedSigner'),
-      bodyEnsName ?? c.req.query('ensName'),
+      bodyExpectedSigner ?? queryExpectedSigner,
+      bodyEnsName ?? queryEnsName,
     );
     if (expected.error) {
       return c.json({ error: expected.error }, 400);
@@ -569,15 +733,31 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
         ? Number(rawAmountHbar)
         : undefined;
 
-    if (rawAmountIn !== undefined && (parsedAmountIn === undefined || !Number.isFinite(parsedAmountIn) || parsedAmountIn <= 0)) {
+    if (
+      rawAmountIn !== undefined &&
+      (parsedAmountIn === undefined ||
+        !Number.isFinite(parsedAmountIn) ||
+        parsedAmountIn <= 0 ||
+        parsedAmountIn > MAX_CHECK_TRADE_AMOUNT)
+    ) {
       return c.json(
-        { error: 'Invalid amountIn query parameter; expected a positive finite number' },
+        {
+          error: `Invalid amountIn query parameter; expected a positive finite number <= ${MAX_CHECK_TRADE_AMOUNT}`,
+        },
         400,
       );
     }
-    if (rawAmountHbar !== undefined && (parsedAmountHbar === undefined || !Number.isFinite(parsedAmountHbar) || parsedAmountHbar <= 0)) {
+    if (
+      rawAmountHbar !== undefined &&
+      (parsedAmountHbar === undefined ||
+        !Number.isFinite(parsedAmountHbar) ||
+        parsedAmountHbar <= 0 ||
+        parsedAmountHbar > MAX_CHECK_TRADE_AMOUNT)
+    ) {
       return c.json(
-        { error: 'Invalid amountHbar query parameter; expected a positive finite number' },
+        {
+          error: `Invalid amountHbar query parameter; expected a positive finite number <= ${MAX_CHECK_TRADE_AMOUNT}`,
+        },
         400,
       );
     }
@@ -625,22 +805,33 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
 
   // 8. ENSv2 resolution helper endpoint
   app.get('/v1/ens/resolve', async (c) => {
-    const name = c.req.query('name')?.trim() || config.ensName;
-    const resolution = await resolveEns(name);
+    const rawName = c.req.query('name');
+    let targetName = config.ensName;
+    if (rawName !== undefined) {
+      const validated = validateEnsNameInput(rawName);
+      if (!validated.ok) {
+        c.header('Cache-Control', 'no-store');
+        return c.json({ error: validated.error }, 400);
+      }
+      targetName = validated.name;
+    }
+    const resolution = await resolveEns(targetName);
+    c.header('Cache-Control', resolution.errors.length > 0 ? 'no-store' : 'public, max-age=15');
     return c.json(resolution, 200);
   });
 
   // 9. Public clearinghouse books & shadow decisions ledger
   app.get('/v1/ledger', (c) => {
-    const summary = store.getLedgerSummary({
-      network: config.network,
-      hcsTopicId: config.hcsTopicId,
-      guardAddress: config.guardAddress,
-      traderAccountId: config.traderAccountId,
-      runwayDays: deps.getRunwayDays?.() ?? null,
-    });
+    const summary = getLedgerSummary();
     c.header('Cache-Control', 'no-store');
     return c.json(summary, 200);
+  });
+
+  // 9b. Cached Hedera Mirror Node on-chain overview
+  app.get('/v1/onchain', async (c) => {
+    const overview = await getOnChainOverview();
+    c.header('Cache-Control', overview.degraded ? 'no-store' : 'public, max-age=15');
+    return c.json(overview, 200);
   });
 
   // 10. A2A Agent Card
@@ -648,16 +839,17 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
     const caip2Network = getHederaCaip2Network(config.network);
     const usdcAsset = getUsdcAssetId(config.network);
 
+    c.header('Cache-Control', 'public, max-age=60');
     return c.json(
       {
         name: 'Assay',
         description:
           'Price referee for AI agents on Hedera: sells signed, block-replayable HBAR/USDC price-integrity verdicts over x402 and enforces on-chain swap safety via AssayGuard.',
-        url: config.publicBaseUrl,
+        url: baseUrl,
         version: '0.1.0',
         provider: {
           organization: 'Assay',
-          url: config.publicBaseUrl,
+          url: baseUrl,
         },
         capabilities: {
           streaming: false,
@@ -673,7 +865,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
             description:
               'Returns a fresh (<=120s) EIP-712 signed snapshot comparing Chainlink HBAR/USD + USDC/USD, SaucerSwap V2 30m TWAP, and optional Supra push oracle.',
             tags: ['oracle', 'integrity', 'hedera', 'x402', 'defi'],
-            endpoint: `${config.publicBaseUrl}/v1/integrity/HBAR`,
+            endpoint: `${baseUrl}/v1/integrity/HBAR`,
           },
           {
             id: 'hbar-price-integrity-preview',
@@ -681,7 +873,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
             description:
               'Free 5-minute delayed signed snapshot for evaluation and replay verification.',
             tags: ['oracle', 'preview', 'replay'],
-            endpoint: `${config.publicBaseUrl}/v1/preview/HBAR`,
+            endpoint: `${baseUrl}/v1/preview/HBAR`,
           },
           {
             id: 'check-trade-guard',
@@ -689,7 +881,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
             description:
               'Simulates AssayGuard on-chain checks (gap <= 150 bps, size cap, max(spotQuote, oracleFloor)).',
             tags: ['guard', 'swap', 'saucerswap'],
-            endpoint: `${config.publicBaseUrl}/v1/check-trade`,
+            endpoint: `${baseUrl}/v1/check-trade`,
           },
           {
             id: 'verify-snapshot-replay',
@@ -697,19 +889,39 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
             description:
               'Verifies EIP-712 signature and replays Chainlink + SaucerSwap pool calls at the snapshot block via Hedera Mirror Node.',
             tags: ['verification', 'eip712', 'mirror-node'],
-            endpoint: `${config.publicBaseUrl}/v1/verify`,
+            endpoint: `${baseUrl}/v1/verify`,
           },
         ],
         endpoints: {
-          livePage: config.publicBaseUrl,
-          x402Integrity: `${config.publicBaseUrl}/v1/integrity/HBAR`,
-          preview: `${config.publicBaseUrl}/v1/preview/HBAR`,
-          ledger: `${config.publicBaseUrl}/v1/ledger`,
-          checkTrade: `${config.publicBaseUrl}/v1/check-trade`,
-          verify: `${config.publicBaseUrl}/v1/verify`,
-          ensResolve: `${config.publicBaseUrl}/v1/ens/resolve`,
-          mcp: `${config.publicBaseUrl}/mcp`,
-          health: `${config.publicBaseUrl}/health`,
+          livePage: baseUrl,
+          agentsPage: `${baseUrl}/agents`,
+          x402Integrity: `${baseUrl}/v1/integrity/HBAR`,
+          preview: `${baseUrl}/v1/preview/HBAR`,
+          ledger: `${baseUrl}/v1/ledger`,
+          onchain: `${baseUrl}/v1/onchain`,
+          checkTrade: `${baseUrl}/v1/check-trade`,
+          verify: `${baseUrl}/v1/verify`,
+          ensResolve: `${baseUrl}/v1/ens/resolve`,
+          mcp: `${baseUrl}/mcp`,
+          llmsTxt: `${baseUrl}/llms.txt`,
+          health: `${baseUrl}/health`,
+        },
+        mcp: {
+          transport: 'streamable-http',
+          stateless: true,
+          tools: [
+            'get_integrity',
+            'check_trade',
+            'verify_snapshot',
+            'get_ledger',
+            'resolve_agent_identity',
+          ],
+          resources: [
+            'assay://integrity/hbar/preview',
+            'assay://ledger/summary',
+            'assay://onchain/topology',
+          ],
+          prompts: ['pre_trade_safety_audit', 'verify_assay_provenance'],
         },
         payments: {
           protocol: 'x402',
@@ -752,6 +964,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
         ]
       : [];
 
+    c.header('Cache-Control', 'public, max-age=60');
     return c.json(
       {
         type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1',
@@ -763,16 +976,16 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
         services: [
           {
             name: 'web',
-            endpoint: `${config.publicBaseUrl}/v1/integrity/HBAR`,
+            endpoint: `${baseUrl}/v1/integrity/HBAR`,
           },
           {
             name: 'MCP',
-            endpoint: `${config.publicBaseUrl}/mcp`,
+            endpoint: `${baseUrl}/mcp`,
             version: '2025-11-25',
           },
           {
             name: 'A2A',
-            endpoint: `${config.publicBaseUrl}/.well-known/agent-card.json`,
+            endpoint: `${baseUrl}/.well-known/agent-card.json`,
             version: '0.3.0',
           },
           {
@@ -834,11 +1047,15 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
         };
       },
       getSnapshotById: (id) => store.getSnapshotById(id),
+      getLedgerSummary,
+      resolveEns,
+      getOnChainOverview,
     });
   });
 
   app.get('/mcp', (c) => {
     c.header('Allow', 'POST');
+    c.header('Cache-Control', 'no-store');
     return c.json(
       {
         jsonrpc: '2.0',
@@ -854,6 +1071,7 @@ export function createAssayApp(deps: AssayServerDeps): Hono {
 
   app.delete('/mcp', (c) => {
     c.header('Allow', 'POST');
+    c.header('Cache-Control', 'no-store');
     return c.json(
       {
         jsonrpc: '2.0',

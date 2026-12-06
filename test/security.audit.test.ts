@@ -11,6 +11,7 @@ import { clampDecision, runAgentCycle } from '../src/agent/index.js';
 import { HEDERA_ADDRESSES, loadConfig, resolveRefereePrivateKey } from '../src/config.js';
 import { createAssayStore } from '../src/db/index.js';
 import { drainHcsOutbox, type HcsPublisher } from '../src/hcs/index.js';
+import { handleMcpRequest } from '../src/mcp/index.js';
 import { createAssayApp } from '../src/server.js';
 import {
   AGGREGATOR_BOUNDS_ABI,
@@ -1076,5 +1077,349 @@ describe('Friday Adversarial Security Audit Regressions', () => {
     });
     expect(html).not.toContain('priceUsd: 0.01,');
     expect(html).toContain('0.0.429274');
+  });
+
+  it('isolates concurrent buyExternalX402Input charges, caps streaming bodies, enforces redirect error, and hardens /v1/verify & /v1/check-trade', async () => {
+    store = createAssayStore(':memory:');
+
+    const makeChallenge = (amount: string) =>
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepts: [
+            {
+              scheme: 'exact',
+              network: 'hedera:mainnet',
+              asset: '0.0.456858',
+              amount,
+              payTo: '0.0.999999',
+              maxTimeoutSeconds: 60,
+              extra: { feePayer: '0.0.10571514' },
+            },
+          ],
+        }),
+        'utf8',
+      ).toString('base64');
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let cancelTriggered = false;
+
+    const concurrentBaseFetch: typeof fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      expect(req.redirect).toBe('error');
+      const hasSig = req.headers.has('PAYMENT-SIGNATURE') || req.headers.has('X-PAYMENT');
+      if (req.url.includes('/slow-1')) {
+        if (!hasSig) {
+          return new Response('402', { status: 402, headers: { 'PAYMENT-REQUIRED': makeChallenge('10000') } });
+        }
+        await firstGate;
+        // Stream 100 KB when maxBodyBytes is 64 -> must cancel stream early without reading all chunks
+        let sentChunks = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(ctrl) {
+            if (sentChunks >= 50) {
+              ctrl.close();
+              return;
+            }
+            sentChunks += 1;
+            ctrl.enqueue(new Uint8Array(2048).fill(65));
+          },
+          cancel() {
+            cancelTriggered = true;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (!hasSig) {
+        return new Response('402', { status: 402, headers: { 'PAYMENT-REQUIRED': makeChallenge('20000') } });
+      }
+      return new Response('ok', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sharedFetch = createHederaX402Fetch({
+      accountId: '0.0.500001',
+      privateKey: TEST_REFEREE_KEY,
+      network: 'mainnet',
+      baseFetch: concurrentBaseFetch,
+      maxAmountUsdcRaw: 50_000n,
+    });
+
+    const p1 = buyExternalX402Input({
+      url: 'http://[::1]:3000/slow-1',
+      fetchWithPayment: sharedFetch,
+      store,
+      payeeLabel: 'peer-1',
+      maxBodyBytes: 64,
+    });
+    const p2 = buyExternalX402Input({
+      url: 'https://peer.example/fast-2',
+      fetchWithPayment: sharedFetch,
+      store,
+      payeeLabel: 'peer-2',
+    });
+
+    const res2 = await p2;
+    releaseFirst();
+    const res1 = await p1;
+
+    expect(res1.amountUsd).toBe(0.01);
+    expect(res2.amountUsd).toBe(0.02);
+    expect(Buffer.byteLength(res1.untrustedBody, 'utf8')).toBe(64);
+    expect(cancelTriggered).toBe(true);
+
+    await expect(
+      buyExternalX402Input({
+        url: 'https://user:secret@peer.example/leak',
+        fetchWithPayment: sharedFetch,
+        store,
+        payeeLabel: 'peer-3',
+      }),
+    ).rejects.toThrow(/credentials/i);
+
+    // Server hardening: empty ensName / non-string expectedSigner / invalid sigOnly / scientific amountIn / streaming 413
+    const snap = await makeSignedSnapshot({ id: 'assay-000401', ts: NOW - 10 });
+    store.saveSnapshot(snap);
+    const replaySpy = vi.fn();
+    const app = createAssayApp({
+      config: loadConfig({ HEDERA_NETWORK: 'mainnet', REFEREE_PRIVATE_KEY: TEST_REFEREE_KEY }),
+      store,
+      mirror: {
+        ethCall: vi.fn(async () => '0x' as Hex),
+        getLatestBlockNumber: vi.fn(async () => 80_000_000),
+        dryRunContractCall: vi.fn(async () => ({ ok: true, result: '0x' as Hex })),
+      },
+      replaySnapshotFn: replaySpy,
+      renderPageFn: () => '<html></html>',
+    });
+
+    expect((await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ snapshot: snap, ensName: '   ' }),
+    })).status).toBe(400);
+    expect((await app.request('/v1/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ snapshot: snap, expectedSigner: 123 }),
+    })).status).toBe(400);
+    expect((await app.request(`/v1/verify/${snap.id}?sigOnly=maybe`)).status).toBe(400);
+    expect((await app.request('/v1/check-trade?sellHbar=true&amountIn=1e25')).status).toBe(400);
+    expect(replaySpy).not.toHaveBeenCalled();
+
+    // Streaming chunked POST > 64KB without Content-Length returns 413 without hanging
+    let pulls = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        pulls += 1;
+        if (pulls > 10) {
+          ctrl.close();
+          return;
+        }
+        ctrl.enqueue(new Uint8Array(20_000).fill(97));
+      },
+    });
+    const stream413 = await app.request(
+      new Request('http://localhost/v1/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: hugeStream,
+        duplex: 'half',
+      } as RequestInit),
+    );
+    expect(stream413.status).toBe(413);
+
+    // x402 accepted checks: mismatched scheme, empty payTo, and hex amount fail closed before calling facilitator
+    const mockFac: X402FacilitatorClient = {
+      getSupported: vi.fn(async () => ({ kinds: [] })),
+      getFeePayer: vi.fn(async () => '0.0.10571514'),
+      verify: vi.fn(async () => ({ isValid: true, payer: '0.0.912345' })),
+      settle: vi.fn(async () => ({ success: true, transaction: 'tx' })),
+    };
+    const appPay = createAssayApp({
+      config: loadConfig({
+        HEDERA_NETWORK: 'mainnet',
+        TRADER_ACCOUNT_ID: '0.0.500001',
+        REFEREE_PRIVATE_KEY: TEST_REFEREE_KEY,
+      }),
+      store,
+      mirror: {
+        ethCall: vi.fn(async () => '0x' as Hex),
+        getLatestBlockNumber: vi.fn(async () => 80_000_000),
+        dryRunContractCall: vi.fn(async () => ({ ok: true, result: '0x' as Hex })),
+      },
+      facilitator: mockFac,
+      nowSec: () => NOW,
+      renderPageFn: () => '<html></html>',
+    });
+    const badPayHeaders = [
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted: { scheme: 'upto', network: 'hedera:mainnet', asset: '0.0.456858', amount: '10000', payTo: '0.0.500001' },
+          payload: { transaction: 'AQID' },
+        }),
+      ).toString('base64'),
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted: { scheme: 'exact', network: 'hedera:mainnet', asset: '0.0.456858', amount: '10000', payTo: '' },
+          payload: { transaction: 'AQID' },
+        }),
+      ).toString('base64'),
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted: { scheme: 'exact', network: 'hedera:mainnet', asset: '0.0.456858', amount: '0x2710', payTo: '0.0.500001' },
+          payload: { transaction: 'AQID' },
+        }),
+      ).toString('base64'),
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted: { scheme: 'exact', network: 'hedera:mainnet', asset: '0.0.456858', amount: '10000', payTo: 12345 },
+          payload: { transaction: 'AQID' },
+        }),
+      ).toString('base64'),
+      Buffer.from(
+        JSON.stringify({
+          x402Version: 2,
+          accepted: { scheme: null, network: 'hedera:mainnet', asset: '0.0.456858', amount: '10000', payTo: '0.0.500001' },
+          payload: { transaction: 'AQID' },
+        }),
+      ).toString('base64'),
+    ];
+    for (const hdr of badPayHeaders) {
+      const res = await appPay.request('/v1/integrity/HBAR', { headers: { 'PAYMENT-SIGNATURE': hdr } });
+      expect([400, 402]).toContain(res.status);
+    }
+    expect(mockFac.verify).not.toHaveBeenCalled();
+    expect(mockFac.settle).not.toHaveBeenCalled();
+
+    // Direct handleMcpRequest rejects non-POST with 405 Allow: POST and oversized POST with 413
+    const directGetMcp = await handleMcpRequest(new Request('http://localhost/mcp', { method: 'GET' }), {
+      config: loadConfig({ HEDERA_NETWORK: 'mainnet' }),
+      getPreviewSnapshot: async () => snap,
+      verifyAndReplay: async () => {
+        throw new Error('should not invoke');
+      },
+    });
+    expect(directGetMcp.status).toBe(405);
+    expect(directGetMcp.headers.get('allow')).toBe('POST');
+
+    const directBigMcp = await handleMcpRequest(
+      new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pad: 'x'.repeat(70_000) }),
+      }),
+      {
+        config: loadConfig({ HEDERA_NETWORK: 'mainnet' }),
+        getPreviewSnapshot: async () => snap,
+        verifyAndReplay: async () => {
+          throw new Error('should not invoke');
+        },
+      },
+    );
+    expect(directBigMcp.status).toBe(413);
+
+    // /v1/onchain enforces rate limiting (429), Cache-Control: no-store when degraded, and error URL redaction
+    const guardedApp = createAssayApp({
+      config: loadConfig({ HEDERA_NETWORK: 'mainnet', TRADER_ACCOUNT_ID: '0.0.500001', REFEREE_PRIVATE_KEY: TEST_REFEREE_KEY }),
+      store,
+      mirror: {
+        ethCall: vi.fn(async () => '0x' as Hex),
+        getLatestBlockNumber: vi.fn(async () => 80_000_000),
+        dryRunContractCall: vi.fn(async () => ({ ok: true, result: '0x' as Hex })),
+      },
+      rateLimitMaxPerMin: 2,
+      buildFreshSnapshot: async () => {
+        throw new Error('Upstream failed at https://user:secret@mirror.example/api/v1/blocks\nstack frame');
+      },
+      getOnChainOverviewFn: async () => ({
+        network: 'mainnet',
+        chainId: 295,
+        fetchedAt: NOW,
+        degraded: true,
+        mirrorNodeBaseUrl: 'https://mainnet-public.mirrornode.hedera.com',
+        hashScanBaseUrl: 'https://hashscan.io/mainnet',
+        guard: {
+          configured: false,
+          address: null,
+          entityId: null,
+          hashScanUrl: null,
+          sourcifyUrl: null,
+          verificationStatus: 'unverified',
+          limits: { maxTradeUsd: 10, maxDailyUsd: 30, maxGapBps: 150, floorBps: 130 },
+          balances: { whbarRaw: '0', whbarHuman: 0, usdcRaw: '0', usdcHuman: 0, totalUsdEstimate: null, whbarSharePct: null, targetBandPct: [20, 80] },
+          recentExecutions: [],
+        },
+        trader: {
+          configured: false,
+          accountId: null,
+          evmAddress: null,
+          hashScanUrl: null,
+          hbarTinybars: null,
+          hbarHuman: null,
+          usdcRaw: null,
+          usdcHuman: null,
+          whbarRaw: null,
+          whbarHuman: null,
+        },
+        hcs: { configured: false, topicId: null, hashScanUrl: null, latestSequence: null, recentMessages: [] },
+        protocol: {
+          poolEntityId: '0.0.3964804',
+          poolEvm: '0xC5B707348dA504E9Be1bD4E21525459830e7B11d',
+          swapRouterEntityId: '0.0.3949434',
+          swapRouterEvm: '0x00000000000000000000000000000000003c437a',
+          whbarEntityId: '0.0.1456986',
+          usdcEntityId: '0.0.456858',
+          chainlinkHbarUsd: '0xAF685FB45C12b92b5054ccb9313e135525F9b5d5',
+          chainlinkUsdcUsd: '0x2b358642c7C37b6e400911e4FE41770424a7349F',
+          supraPushOracle: '0xD02cc7a670047b6b012556A88e275c685d25e0c9',
+          htsSystemContract: '0x0000000000000000000000000000000000000167',
+        },
+        identity: {
+          ensName: 'assay.eth',
+          universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe',
+          refereeSigner: REFEREE_ADDR,
+          erc8004Registry: '0x8004A818BFB912233c491871b3d84c89A494BD9e',
+          erc8004AgentId: null,
+        },
+        verifiedProofs: {
+          mainnetGuardEntityId: '0.0.10978610',
+          mainnetGuardAddress: '0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d',
+          mainnetGuardHashScanUrl: 'https://hashscan.io/mainnet/contract/0.0.10978610',
+          mainnetGuardSourcifyUrl: 'https://sourcify.dev/#/lookup/0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d',
+          testnetGuardEntityId: '0.0.11747803',
+          testnetGuardHashScanUrl: 'https://hashscan.io/testnet/contract/0.0.11747803',
+          testnetAllowedSwapTx: '0xe05333142f3140dfc2f9f8246f23cc55224b7b9fea5dbbe8cb04d2cdc2583f5c',
+          testnetAllowedSwapUrl: 'https://hashscan.io/testnet/transaction/0xe05333142f3140dfc2f9f8246f23cc55224b7b9fea5dbbe8cb04d2cdc2583f5c',
+          testnetRevertTx: '0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5',
+          testnetRevertUrl: 'https://hashscan.io/testnet/transaction/0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5',
+          testnetErc8004AgentId: '350',
+          testnetErc8004Tx: '0x40ac9885b7a9a880c8ba0878459ef36c3de4f75eb579949025a6286c158b5707',
+          testnetErc8004Url: 'https://hashscan.io/testnet/transaction/0x40ac9885b7a9a880c8ba0878459ef36c3de4f75eb579949025a6286c158b5707',
+        },
+        errors: ['mirror timeout'],
+      }),
+      renderPageFn: () => '<html></html>',
+    });
+
+    const onchain1 = await guardedApp.request('/v1/onchain', { headers: { 'x-forwarded-for': '9.9.9.9' } });
+    expect(onchain1.status).toBe(200);
+    expect(onchain1.headers.get('cache-control')).toBe('no-store');
+    await guardedApp.request('/v1/onchain', { headers: { 'x-forwarded-for': '9.9.9.9' } });
+    expect((await guardedApp.request('/v1/onchain', { headers: { 'x-forwarded-for': '9.9.9.9' } })).status).toBe(429);
+
+    store.saveSnapshot(await makeSignedSnapshot({ id: 'assay-000402', ts: NOW - 500 }));
+    const err503 = await guardedApp.request('/v1/integrity/HBAR');
+    expect(err503.status).toBe(503);
+    expect(err503.headers.get('cache-control')).toBe('no-store');
+    const err503Text = await err503.text();
+    expect(err503Text).not.toContain('secret');
+    expect(err503Text).toContain('[REDACTED_URL]');
   });
 });

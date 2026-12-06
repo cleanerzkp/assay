@@ -3,6 +3,7 @@ import {
   createPublicClient,
   http,
   isAddress,
+  zeroAddress,
   type Address,
   type Hex,
 } from 'viem';
@@ -113,11 +114,59 @@ export function buildEnsip25RegistrationKey(
   return `agent-registration[${registryErc7930}][${agentId}]`;
 }
 
-function formatError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message.split('\n')[0] ?? err.message;
+const DISALLOWED_ENS_CHARS_REGEX = /[\s\u0000-\u001f\u007f"'`<>\\/?#&=;:@,[\]{}()]/;
+
+/**
+ * Redacts HTTP(S) URLs (including embedded credentials/tokens) and strips multi-line
+ * stack/internal traces before returning an error message to HTTP or MCP callers.
+ */
+export function sanitizeErrorMessage(err: unknown, maxLength: number = 300): string {
+  const firstLine =
+    err instanceof Error
+      ? (err.message.split('\n').find((line) => line.trim() !== '') ?? err.message)
+      : String(err);
+  const redacted = firstLine.replace(/https?:\/\/[^\s"'`<>]+/gi, '[REDACTED_URL]').trim();
+  if (!redacted) {
+    return 'Internal error';
   }
-  return String(err);
+  return redacted.length > maxLength ? `${redacted.slice(0, maxLength)}...` : redacted;
+}
+
+/**
+ * Validates and normalizes an untrusted ENSv2 name input (max 255 chars, RFC 1035 labels <= 63B,
+ * no whitespace, control characters, quotes, or URL/HTML delimiter characters).
+ */
+export function validateEnsNameInput(
+  raw: string,
+): { ok: true; name: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: false, error: 'ENS name must not be empty' };
+  }
+  if (trimmed.length > 255) {
+    return { ok: false, error: 'ENS name must be at most 255 characters' };
+  }
+  if (DISALLOWED_ENS_CHARS_REGEX.test(trimmed)) {
+    return { ok: false, error: 'ENS name contains invalid characters' };
+  }
+  const withoutTrailingDot = trimmed.replace(/\.+$/, '');
+  if (withoutTrailingDot === '' || trimmed.endsWith('..') || trimmed.startsWith('.')) {
+    return { ok: false, error: 'ENS name must not contain empty labels' };
+  }
+  try {
+    dnsEncodeName(withoutTrailingDot);
+    const normalized = normalize(withoutTrailingDot);
+    if (normalized.length > 255 || DISALLOWED_ENS_CHARS_REGEX.test(normalized)) {
+      return { ok: false, error: 'Normalized ENS name is invalid' };
+    }
+    return { ok: true, name: normalized };
+  } catch (err) {
+    return { ok: false, error: sanitizeErrorMessage(err) };
+  }
+}
+
+function formatError(err: unknown): string {
+  return sanitizeErrorMessage(err);
 }
 
 function emptyFleetRecord(name: string): EnsFleetAgentRecord {
@@ -143,7 +192,7 @@ async function safeGetAddress(
       coinType,
       universalResolverAddress: ENSV2_SEPOLIA.universalResolver,
     });
-    if (!addr || !isAddress(addr)) return null;
+    if (!addr || !isAddress(addr) || addr.toLowerCase() === zeroAddress) return null;
     return addr;
   } catch (err) {
     errors.push(`${label}: ${formatError(err)}`);

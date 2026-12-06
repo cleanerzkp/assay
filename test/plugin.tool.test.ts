@@ -347,4 +347,23 @@ describe('buy-assay-snapshot quickstart CLI', () => {
     expect(result.verification.valid).toBe(true);
     expect(result.paymentResponseHeader).not.toBeNull();
   });
+
+  it('rejects malformed snapshot responses, disallowed URLs, and flag-swallowed args in buy-assay-snapshot', async () => {
+    expect(() => parseBuyCliArgs(['--url', '--dry-run'])).toThrow(/Unknown or incomplete/);
+    expect(() => parseBuyCliArgs(['--url', 'http://evil.example/v1/integrity/HBAR'])).toThrow(/https:\/\//);
+    expect(() => parseBuyCliArgs(['--max-usdc-raw', '0'])).toThrow(/positive/);
+
+    await expect(
+      buyAssaySnapshot({
+        accountId: '0.0.12345',
+        privateKey: REFEREE_KEY,
+        network: 'mainnet',
+        baseFetch: (async () =>
+          new Response(JSON.stringify({ id: 'incomplete' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/\[buy-assay-snapshot\]/);
+  });
 });

@@ -103,7 +103,8 @@ export interface ExternalBuyLiveResult {
 export type ExecuteExternalBuyResult = ExternalBuyDryRunResult | ExternalBuyLiveResult;
 
 function isLoopbackHost(hostname: string): boolean {
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
 function validateExternalUrl(rawUrl: string): string {
@@ -116,6 +117,9 @@ function validateExternalUrl(rawUrl: string): string {
     parsed = new URL(trimmed);
   } catch {
     throw new Error(`Invalid external URL: "${rawUrl}"`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('External x402 URL must not contain embedded credentials');
   }
   if (
     parsed.protocol !== 'https:' &&
@@ -386,9 +390,6 @@ export async function executeExternalBuy(
     });
   }
 
-  const ownsStore = !deps.store;
-  const store = deps.store ?? createAssayStore(sqlitePath);
-
   let ownsPublisher = false;
   let publisher: HcsPublisher | null =
     deps.publisher !== undefined ? deps.publisher : null;
@@ -406,6 +407,9 @@ export async function executeExternalBuy(
     });
     ownsPublisher = true;
   }
+
+  const ownsStore = !deps.store;
+  const store = deps.store ?? createAssayStore(sqlitePath);
 
   try {
     const bought = await buyExternalX402Input({

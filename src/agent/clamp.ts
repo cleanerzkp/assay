@@ -14,6 +14,7 @@ import {
 const MIN_HBAR_SHARE = 0.2;
 const MAX_HBAR_SHARE = 0.8;
 const MIN_TRADE_USD = 0.5;
+const MIN_TRADE_USD_8 = 50_000_000n;
 const RUNWAY_STOP_DAYS = 2;
 const RUNWAY_PAUSE_DAYS = 7;
 const POOL_FEE_BPS = 15;
@@ -255,6 +256,21 @@ export function clampDecision(
   if (amountInRaw <= 0n) {
     clampReasons.push('INSUFFICIENT_BALANCE');
     return makeHoldResult(decision, true, clampReasons, false, 'INSUFFICIENT_BALANCE');
+  }
+
+  // Match AssayGuard.sol ceil-division USD floor check so dust trades do not revert on-chain.
+  const tradeFeedRaw = decision.sellHbar ? hbarUsdRaw : usdcUsdRaw;
+  const tradeScale = decision.sellHbar ? 100_000_000n : 1_000_000n;
+  if (tradeFeedRaw > 0n) {
+    const numerator = amountInRaw * tradeFeedRaw;
+    const tradeUsd8 = numerator / tradeScale + (numerator % tradeScale !== 0n ? 1n : 0n);
+    if (tradeUsd8 < MIN_TRADE_USD_8) {
+      if (clampReasons.length === 0) {
+        clampReasons.push('INSUFFICIENT_BALANCE');
+      }
+      const primaryReason = clampReasons[clampReasons.length - 1] ?? 'INSUFFICIENT_BALANCE';
+      return makeHoldResult(decision, true, clampReasons, false, primaryReason);
+    }
   }
 
   // 10. Spot-based expected output (minus 15 bps pool fee & 30 bps slippage) and oracle floor

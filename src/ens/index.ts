@@ -4,6 +4,8 @@ export {
   encodeErc7930Address,
   HEDERA_TESTNET_ERC8004_ERC7930,
   resolveAssayEns,
+  sanitizeErrorMessage,
+  validateEnsNameInput,
   type IEnsPublicClient,
   type ResolveAssayEnsOptions,
 } from './resolver.js';

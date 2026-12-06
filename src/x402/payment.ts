@@ -415,11 +415,13 @@ export function buildPaymentRequiredHeader(opts: {
   };
 }
 
+const MAX_PAYMENT_SIGNATURE_HEADER_CHARS = 32_768;
+
 export function decodePaymentSignatureHeader(
   rawHeader: string,
 ): X402PaymentPayload | null {
   const trimmed = rawHeader.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.length > MAX_PAYMENT_SIGNATURE_HEADER_CHARS) return null;
 
   const tryParseJson = (input: string): unknown => {
     try {
@@ -455,11 +457,11 @@ export function decodePaymentSignatureHeader(
   return {
     x402Version: typeof obj.x402Version === 'number' ? obj.x402Version : 2,
     resource:
-      obj.resource && typeof obj.resource === 'object'
+      obj.resource && typeof obj.resource === 'object' && !Array.isArray(obj.resource)
         ? (obj.resource as Partial<X402ResourceInfo>)
         : undefined,
     accepted:
-      obj.accepted && typeof obj.accepted === 'object'
+      obj.accepted && typeof obj.accepted === 'object' && !Array.isArray(obj.accepted)
         ? (obj.accepted as Partial<X402PaymentRequirements>)
         : undefined,
     payload: payloadField as Record<string, unknown>,
@@ -596,46 +598,93 @@ export async function verifyAndSettlePayment(opts: {
 
   if (paymentPayload.accepted) {
     const acc = paymentPayload.accepted;
-    if (acc.payTo && acc.payTo.trim() !== requirements.payTo.trim()) {
-      return {
-        ok: false,
-        httpStatus: 402,
-        code: 'REQUIREMENTS_MISMATCH',
-        reason: `Accepted payTo "${acc.payTo}" does not match required "${requirements.payTo}"`,
-      };
-    }
-    if (acc.network && acc.network !== requirements.network) {
-      return {
-        ok: false,
-        httpStatus: 402,
-        code: 'REQUIREMENTS_MISMATCH',
-        reason: `Accepted network "${acc.network}" does not match required "${requirements.network}"`,
-      };
-    }
-    if (acc.asset && acc.asset !== requirements.asset) {
-      return {
-        ok: false,
-        httpStatus: 402,
-        code: 'REQUIREMENTS_MISMATCH',
-        reason: `Accepted asset "${acc.asset}" does not match required "${requirements.asset}"`,
-      };
-    }
-    if (acc.amount !== undefined) {
-      try {
-        if (BigInt(acc.amount) < BigInt(requirements.amount)) {
-          return {
-            ok: false,
-            httpStatus: 402,
-            code: 'REQUIREMENTS_MISMATCH',
-            reason: `Accepted amount ${acc.amount} is below required ${requirements.amount}`,
-          };
-        }
-      } catch {
+    if (acc.scheme !== undefined) {
+      if (typeof acc.scheme !== 'string') {
         return {
           ok: false,
           httpStatus: 400,
           code: 'MALFORMED_PAYMENT_HEADER',
-          reason: `Invalid accepted amount "${acc.amount}"`,
+          reason: 'Invalid accepted scheme type',
+        };
+      }
+      if (acc.scheme !== requirements.scheme) {
+        return {
+          ok: false,
+          httpStatus: 402,
+          code: 'REQUIREMENTS_MISMATCH',
+          reason: `Accepted scheme "${acc.scheme}" does not match required "${requirements.scheme}"`,
+        };
+      }
+    }
+    if (acc.payTo !== undefined) {
+      if (typeof acc.payTo !== 'string') {
+        return {
+          ok: false,
+          httpStatus: 400,
+          code: 'MALFORMED_PAYMENT_HEADER',
+          reason: 'Invalid accepted payTo type',
+        };
+      }
+      if (acc.payTo.trim() !== requirements.payTo.trim()) {
+        return {
+          ok: false,
+          httpStatus: 402,
+          code: 'REQUIREMENTS_MISMATCH',
+          reason: `Accepted payTo "${acc.payTo}" does not match required "${requirements.payTo}"`,
+        };
+      }
+    }
+    if (acc.network !== undefined) {
+      if (typeof acc.network !== 'string') {
+        return {
+          ok: false,
+          httpStatus: 400,
+          code: 'MALFORMED_PAYMENT_HEADER',
+          reason: 'Invalid accepted network type',
+        };
+      }
+      if (acc.network !== requirements.network) {
+        return {
+          ok: false,
+          httpStatus: 402,
+          code: 'REQUIREMENTS_MISMATCH',
+          reason: `Accepted network "${acc.network}" does not match required "${requirements.network}"`,
+        };
+      }
+    }
+    if (acc.asset !== undefined) {
+      if (typeof acc.asset !== 'string') {
+        return {
+          ok: false,
+          httpStatus: 400,
+          code: 'MALFORMED_PAYMENT_HEADER',
+          reason: 'Invalid accepted asset type',
+        };
+      }
+      if (acc.asset !== requirements.asset) {
+        return {
+          ok: false,
+          httpStatus: 402,
+          code: 'REQUIREMENTS_MISMATCH',
+          reason: `Accepted asset "${acc.asset}" does not match required "${requirements.asset}"`,
+        };
+      }
+    }
+    if (acc.amount !== undefined) {
+      if (typeof acc.amount !== 'string' || !/^\d+$/.test(acc.amount)) {
+        return {
+          ok: false,
+          httpStatus: 400,
+          code: 'MALFORMED_PAYMENT_HEADER',
+          reason: `Invalid accepted amount "${String(acc.amount)}"`,
+        };
+      }
+      if (BigInt(acc.amount) < BigInt(requirements.amount)) {
+        return {
+          ok: false,
+          httpStatus: 402,
+          code: 'REQUIREMENTS_MISMATCH',
+          reason: `Accepted amount ${acc.amount} is below required ${requirements.amount}`,
         };
       }
     }
@@ -676,7 +725,10 @@ export async function verifyAndSettlePayment(opts: {
   }
 
   const usedAt = opts.nowSec ?? Math.floor(Date.now() / 1000);
-  const preliminaryPayer = (verifyRes.payer ?? paymentPayload.payer ?? 'unknown').trim();
+  const preliminaryPayer =
+    [verifyRes.payer, paymentPayload.payer].find(
+      (candidate): candidate is string => typeof candidate === 'string' && candidate.trim() !== '',
+    )?.trim() ?? 'unknown';
   const preliminaryExternal = isExternalPayerAccount(preliminaryPayer, {
     traderAccountId,
     testBuyerAccountId,
@@ -752,7 +804,10 @@ export async function verifyAndSettlePayment(opts: {
     };
   }
 
-  const payer = (settleRes.payer ?? verifyRes.payer ?? paymentPayload.payer ?? 'unknown').trim();
+  const payer =
+    [settleRes.payer, verifyRes.payer, paymentPayload.payer].find(
+      (candidate): candidate is string => typeof candidate === 'string' && candidate.trim() !== '',
+    )?.trim() ?? 'unknown';
   const isExternalPayer = isExternalPayerAccount(payer, {
     traderAccountId,
     testBuyerAccountId,

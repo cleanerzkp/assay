@@ -582,11 +582,15 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
     getPendingHcs(limit: number = 20, nowSec?: number): HcsOutboxRow[] {
       const effectiveNow = nowSec ?? nowUnixSec();
       const rows = stmtGetPendingHcs.all(limit).map(mapOutboxRow);
-      // Strict FIFO (H4): if head of pending queue is in backoff, later rows must not overtake it
-      if (rows.length === 0 || (rows[0]!.nextRetryAt ?? 0) > effectiveNow) {
-        return [];
+      // Strict FIFO (H4): stop at the first row in backoff so later rows can never overtake it
+      const ready: HcsOutboxRow[] = [];
+      for (const row of rows) {
+        if ((row.nextRetryAt ?? 0) > effectiveNow) {
+          break;
+        }
+        ready.push(row);
       }
-      return rows.filter((row) => (row.nextRetryAt ?? 0) <= effectiveNow);
+      return ready;
     },
 
     markHcsSent(id: number, hcsSequence: number | null, txId: string): void {
@@ -663,7 +667,8 @@ export function createAssayStore(sqlitePath: string): IAssayStore {
         const usd = paymentAmountToUsd(payment.amount_raw, payment.asset, latestPrice);
         revenueUsd += usd;
         const isSelfTrader =
-          normalizedTrader !== null && payment.payer.trim() === normalizedTrader;
+          normalizedTrader !== null &&
+          payment.payer.trim().toLowerCase() === normalizedTrader.toLowerCase();
         if (payment.is_external_payer === 1 && !isSelfTrader) {
           externalRevenueUsd += usd;
           externalPaymentCount += 1;

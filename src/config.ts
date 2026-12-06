@@ -117,7 +117,9 @@ export function getEip712Domain(chainId: number = 295) {
 
 export function hashScanTxUrl(network: HederaNetwork, txIdOrHash: string): string {
   const base = HEDERA_ADDRESSES[network].hashScanBaseUrl;
-  return `${base}/transaction/${encodeURIComponent(txIdOrHash)}`;
+  const trimmed = txIdOrHash.trim();
+  const normalized = trimmed.replace(/^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/, '$1-$2-$3');
+  return `${base}/transaction/${encodeURIComponent(normalized)}`;
 }
 
 export function hashScanTopicUrl(network: HederaNetwork, topicId: string): string {

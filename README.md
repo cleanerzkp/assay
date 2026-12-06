@@ -12,18 +12,18 @@ Built solo by `@Kacper` (`cleanerzkp`) for **ETHGlobal Agentic Markets** (Dec 3�
 
 | Asset / Proof | Network | Identifier / Link | Status |
 | --- | --- | --- | --- |
-| **Live HTTPS Endpoint & Instrument UI** | AWS Lightsail + Caddy (`assay.assayhbar.com`) | [`https://assay.assayhbar.com`](https://assay.assayhbar.com) ([`/health`](https://assay.assayhbar.com/health), [`/v1/preview/HBAR`](https://assay.assayhbar.com/v1/preview/HBAR), [`/v1/integrity/HBAR`](https://assay.assayhbar.com/v1/integrity/HBAR) HTTP `402`, [`/v1/ledger`](https://assay.assayhbar.com/v1/ledger), [`/.well-known/agent-card.json`](https://assay.assayhbar.com/.well-known/agent-card.json)) | **LIVE** |
-| **Trader Account (`payTo` & Guard `operator`)** | Hedera mainnet (`eip155:295`) | [`0.0.10976821`](https://hashscan.io/mainnet/account/0.0.10976821) — EVM address from ECDSA public key `0xf27835b4e50c1e9bfddbb61e56e751eab81180a6` (HIP-904 `max_automatic_token_associations: -1`) | **LIVE** |
+| **Live HTTPS Endpoint & Instrument UI** | AWS Lightsail + Caddy (`assay.assayhbar.com`) | [`https://assay.assayhbar.com`](https://assay.assayhbar.com) ([`/agents`](https://assay.assayhbar.com/agents), [`/health`](https://assay.assayhbar.com/health), [`/v1/preview/HBAR`](https://assay.assayhbar.com/v1/preview/HBAR), [`/v1/integrity/HBAR`](https://assay.assayhbar.com/v1/integrity/HBAR) HTTP `402`, [`/v1/onchain`](https://assay.assayhbar.com/v1/onchain), [`/v1/ledger`](https://assay.assayhbar.com/v1/ledger), [`/llms.txt`](https://assay.assayhbar.com/llms.txt), [`/.well-known/agent-card.json`](https://assay.assayhbar.com/.well-known/agent-card.json)) | **LIVE** |
+| **Trader Account (`payTo` & Guard `operator`)** | Hedera mainnet (`eip155:295`) | [`0.0.10976821`](https://hashscan.io/mainnet/account/0.0.10976821) — EVM address from ECDSA public key `0xf27835b4e50c1e9bfddbb61e56e751eab81180a6` (HIP-904 `max_automatic_token_associations: -1`; funded **`51.22 HBAR + 1.00 USDC`**) | **LIVE** |
 | **HCS Public Ledger Topic** | Hedera mainnet (`295`) | [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874) (immutable `admin_key: null`, `submit_key` = `0.0.10976821`) | **LIVE** |
 | **Referee EIP-712 Signer** | Off-chain signer (`chainId: 295`) | `0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd` (zero funds; verifiable via `/health` and ENSv2) | **LIVE** |
-| **Mainnet `AssayGuard.sol` Contract** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (deploy via `DeployAssayGuard.s.sol` + verify source on Sourcify APIv2 / HashScan within 1h via `scripts/verify-guard-hashscan.ts`) | Pending Saturday |
-| **Mainnet Allowed Swap Transaction** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (`TradeExecuted` on HashScan + HCS `decision`) | Pending Saturday |
+| **Mainnet `AssayGuard.sol` Contract** | Hedera mainnet (`295`) | [`0.0.10978610`](https://hashscan.io/mainnet/contract/0.0.10978610) / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` ([Sourcify `exact_match` `matchId: 60985160`](https://sourcify.dev/server/v2/contract/295/0x2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d), [`associateTokens()` `0x2e13109c...`](https://hashscan.io/mainnet/transaction/0x2e13109c210f7c53cabee7da6901fed13e002113d64fa86797b299a9e86d81c8), funded `400 WHBAR` [`0xf4618685...`](https://hashscan.io/mainnet/transaction/0xf461868559e1241a40908e468fc6856130f38230e24c233ee0aa19c3d09655a3) + `18 USDC` [`0x2ef6050a...`](https://hashscan.io/mainnet/transaction/0x2ef6050a27ec84f4e7e5ae5746b404f2a66549d66531da390b9973e04ad61c48)) | **LIVE** |
+| **Mainnet Allowed Swap Transaction** | Hedera mainnet (`295`) | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` (`TradeExecuted` on HashScan + HCS `decision`) | Pending |
 | **Testnet `AssayGuard` + Allowed Swap + `GapTooWide(295)` Revert** | Hedera testnet (`296`) | Guard [`0.0.11747803`](https://hashscan.io/testnet/contract/0.0.11747803) (`TestnetGapRevertDemo.s.sol`): [allowed swap `0xe0533314...`](https://hashscan.io/testnet/transaction/0xe05333142f3140dfc2f9f8246f23cc55224b7b9fea5dbbe8cb04d2cdc2583f5c) and [`GapTooWide(295)` revert `0xf65939ff...`](https://hashscan.io/testnet/transaction/0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5) | **LIVE** |
-| **External Counterparty x402 Revenue Tx** | Hedera mainnet (`295`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (`$0.01 USDC` settled via Blocky402 + HCS `rev`) | Pending Saturday |
-| **Sepolia ENSv2 Root Name & Subtree** | Ethereum Sepolia (`11155111`) | `[PENDING SATURDAY — update before Sun 16:00 submit]` (`assay.<name>.eth`, `referee.*`, `trader.*` + delegated `agent-status` role) | Pending Saturday |
+| **External Counterparty x402 Revenue Tx** | Hedera mainnet (`295`) | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` (`$0.01 USDC` settled via Blocky402 + HCS `rev`) | Pending |
+| **Sepolia ENSv2 Root Name & Subtree** | Ethereum Sepolia (`11155111`) | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` (`assay.<name>.eth`, `referee.*`, `trader.*` + delegated `agent-status` role) | Pending |
 | **ERC-8004 Agent NFT** | Hedera testnet (`296`) | **Agent `#350`** on registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` ([registration tx `0x40ac9885...`](https://hashscan.io/testnet/transaction/0x40ac9885b7a9a880c8ba0878459ef36c3de4f75eb579949025a6286c158b5707)) | **LIVE** |
-| **HCS-14 Registry Entry (UAID)** | Hedera mainnet / HOL | `[PENDING SATURDAY — update before Sun 16:00 submit]` via HOL Registry Broker (`scripts/register-hcs14.ts`) | Pending Saturday |
-| **Demo Video (3:00, real speed, human voice)** | Submission artifact | `[PENDING SATURDAY — update before Sun 16:00 submit]` (scripted in [`docs/DEMO_SCRIPT.md`](./docs/DEMO_SCRIPT.md)) | Pending Saturday |
+| **HCS-14 Registry Entry (UAID)** | Hedera mainnet / HOL | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` via HOL Registry Broker (`scripts/register-hcs14.ts`) | Pending |
+| **Demo Video (3:00, real speed, human voice)** | Submission artifact | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` (scripted in [`docs/DEMO_SCRIPT.md`](./docs/DEMO_SCRIPT.md)) | Pending |
 
 ---
 
@@ -44,7 +44,7 @@ flowchart LR
     API["x402 Paid Route (/v1/integrity/HBAR) + Preview + Replay"]
     LOOP["Autonomous Loop (AI SDK v7 + Deterministic Clamps)"]
     DB["SQLite WAL Store (Snapshots, Replay IDs, HCS Outbox)"]
-    UI["Live Instrument UI + MCP (/mcp) + WebMCP + A2A Card"]
+    UI["Live Instrument UI + /agents + MCP (/mcp) + WebMCP + /llms.txt"]
   end
 
   subgraph Settlement["Hedera Ledger & Identity Targets"]
@@ -86,7 +86,7 @@ flowchart LR
 | **Paid Verdicts & Bought Input** | Hedera mainnet (x402) | Incoming `$0.01 USDC` (`$0.02` at `warn`/`halt`) settlements via Blocky402 (`api.blocky402.com`) to `0.0.10976821`; outgoing x402 input capped at `$0.05 USDC` |
 | **Execution Guard** | Hedera mainnet & Hedera testnet | `AssayGuard.sol` (`solc 0.8.30`, `prague`) enforcing dual-source oracle/TWAP checks, `150 bps` cutoff, rolling 24h USD caps, and oracle output floors |
 | **Identity & Fleet Discovery** | Ethereum Sepolia, Hedera testnet, HOL | Sepolia ENSv2 resolver (`assay.*`, `referee.*`, `trader.*`) + delegated `agent-status` EAC role; ERC-8004 NFT; HCS-14 UAID |
-| **Off-Chain Referee Runtime** | AWS Lightsail + Caddy + SQLite | Block-pinned snapshot reads, EIP-712 signing, byte-hashed payment replay defense, crash-safe HCS outbox, AI SDK v7 decider, Live Instrument UI, stateless MCP |
+| **Off-Chain Referee Runtime** | AWS Lightsail + Caddy + SQLite | Block-pinned snapshot reads, EIP-712 signing, byte-hashed payment replay defense, crash-safe HCS outbox, AI SDK v7 decider, Live Instrument UI (`/`), `/agents` Topology & MCP Explorer, `/v1/onchain` Mirror aggregator, `/llms.txt`, stateless 5-tool MCP + 5-tool WebMCP |
 
 ### Key Protocol Addresses (Hedera mainnet Unless Noted)
 
@@ -133,12 +133,12 @@ Assay enforces **defense in depth** across four independent verification and exe
    - **Status bands & hard halts:** `< 100 bps` = `ok`; `100–249 bps` = `warn` (`GAP_WARN` or `TWAP_LAG` when spot and oracle agree while 30m TWAP lags); `>= 250 bps` = `halt` (`GAP_HALT`); plus hard halts `STALE_ORACLE` (>25h per feed or `<= 0`), `BOUND_HIT` (aggregator `minAnswer`/`maxAnswer`), and `TWAP_UNAVAILABLE`. Missing/stale Supra data degrades gracefully to `THIRD_STALE` (`warn`) or 2-source mode when unconfigured.
    - **Block-pinned EIP-712 signing & replay:** Signs `SnapshotVerdict` under domain `name: "Assay"`, `version: "1"`, `chainId: 295`, `salt: ASSAY_EIP712_SALT` (no `verifyingContract`). `replaySnapshot` re-executes `latestRoundData`, `aggregator` bounds, and `observe([1800, 0])` at the exact `pool.block` via Mirror Node.
 2. **Structured Model Proposal (`src/agent/decider.ts`):**
-   - Every 5 minutes, `decideTrade` runs a single Vercel AI SDK v7 `generateText` call with `Output.object({ schema: AgentDecisionSchema })` returning `{ action: "hold" | "rebalance" | "reduce", sellHbar, amountUsd, reason }`.
+   - Every 5 minutes, `decideTrade` runs a single Vercel AI SDK v7 `generateText` call with `Output.object({ schema: AgentDecisionSchema })` across `@ai-sdk/anthropic` or `@ai-sdk/openai` (`Responses` API) returning `{ action: "hold" | "rebalance" | "reduce", sellHbar, amountUsd, reason }` with provider/model/response provenance.
    - **Zero-tool LLM boundary:** The model has no swap, transfer, or pause tools. Any bought external data is length-bounded, stripped of XML delimiter escape tags, and wrapped in `<untrusted_external_data>` as passive data only.
 3. **Deterministic Code Clamps & Mandatory Dry-Run (`src/agent/clamp.ts`, `src/guard/client.ts`):**
-   - Permits trades **only** when `snapshot.status === "ok"`, runway `>= 7 days`, HBAR share stays inside the **20%–80%** allocation band, trade cooldown (`1800s`) has elapsed, and sizes obey per-trade (`$10`), rolling 24h (`$30`), and dust (`$0.50`) bounds. Anything else clamps to `hold`.
+   - Permits trades **only** when `snapshot.status === "ok"`, runway `>= 7 days`, HBAR share stays inside the **20%–80%** allocation band, trade cooldown (`1800s`) has elapsed, and sizes obey per-trade (`$10`), rolling 24h (`$30`), and exact USD8 `$0.50` dust bounds. Anything else clamps to `hold`.
    - Computes expected output from `slot0` spot minus `15 bps` fee and `30 bps` slippage (`QuoterV2` is deliberately avoided because it is throttled on free public infrastructure) and takes `max(minOutQuote, oracleFloor)`.
-   - `executeGuardTrade` **always** runs `/api/v1/contracts/call` dry-run first and aborts before `@hiero-ledger/sdk` submission if simulation reverts.
+   - `executeGuardTrade` **always** runs `/api/v1/contracts/call` dry-run first and aborts before `@hiero-ledger/sdk` submission if simulation reverts, while `createHederaGuardSubmitter` handles `ReceiptStatusError` via `getRecordQuery` so on-chain reverts (`GapTooWide`, etc.) decode cleanly.
 4. **On-Chain Execution Guard (`contracts/src/AssayGuard.sol`):**
    - Compiled with `solc 0.8.30+commit.73712a01` for `evm_version = "prague"` (Hedera Pectra Release 77; EIP-7702 disabled).
    - Verifies `msg.sender == operator`, `!paused`, `amountIn > 0`, and `block.timestamp <= deadline <= block.timestamp + 120`.
@@ -156,7 +156,7 @@ Assay enforces **defense in depth** across four independent verification and exe
 | **Referee (`referee.*`)** | Lightsail `.env` (`chmod 600`) only | EIP-712 snapshot signing (`0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd`), `referee.` ENSv2 `agent-status` via EAC `grantSetterRoles` (plus [`scripts/update-ens-status.ts`](./scripts/update-ens-status.ts)) | Holds zero funds; cannot execute swaps or access float; rotatable via Owner ENSv2 update |
 | **AI Decider Model** | Prompt-only structured output (`src/agent/decider.ts`) | Zero swap, transfer, or pause tools; proposes `{ action, sellHbar, amountUsd, reason }` schema clamped deterministically in code before Mirror Node dry-run | **Zero execution authority:** bounded by code clamps (`hold` on non-`ok` or `<7d` runway) and `AssayGuard` |
 | **External x402 Buyers** | External agent wallets | Pay `$0.01 USDC` (`$0.02` at `warn`/`halt`) over Blocky402/x402 to receive EIP-712 signed verdicts from `GET /v1/integrity/HBAR` | Zero server, guard, HCS submit, or ENSv2 permissions; single-use byte-hashed payment defense |
-| **MCP & WebMCP Clients** | Stateless HTTP `POST /mcp` & browser `document.modelContext` | 3 read-only tools (`get_integrity`, `check_trade`, `verify_snapshot` with `readOnlyHint: true`) on preview/stored data + ENSv2 signer lookup | Zero custody, zero fund movement, 64 KB body limit, read-only public state only |
+| **MCP & WebMCP Clients** | Stateless HTTP `POST /mcp` & browser `document.modelContext` | 5 read-only tools (`get_integrity`, `check_trade`, `verify_snapshot`, `get_ledger`, `resolve_agent_identity` with `readOnlyHint: true`), 3 resources (`assay://integrity/hbar/preview`, `assay://ledger/summary`, `assay://onchain/topology`), and 2 prompts (`pre_trade_safety_audit`, `verify_assay_provenance`) | Zero custody, zero fund movement, 64 KB body limit, read-only public state only |
 | **Test Buyer** | Local developer workstation only | Smoke-testing paid x402 purchases (excluded from external revenue counters via `TEST_BUYER_ACCOUNT_ID`) | Small local test balance only |
 
 ---
@@ -252,14 +252,17 @@ Inspect the buyer CLI offline (zero network calls, zero secrets):
 | Endpoint | Price | Purpose |
 | --- | --- | --- |
 | `GET /` & `GET /r/:id` | Free | Live Instrument UI starting from Sepolia ENSv2 (`NumberFlow` rolling digits, live `$0.01 USDC` / `$0.02 USDC surge` fee pill, 3-gate decision strip `Oracle Fresh` / `Bounds Clear` / `Guard <= 150 bps`, Calibration Inspector, 4-step block replay, live Fleet Panel showing role/ERC-8004/guard cap/last action, `#permissions-matrix`, and standalone `Agent Kit v4 Policy` integrate tab; `GET /r/:id` preloads shareable replay) |
+| `GET /agents` | Free | Interactive **Agents, MCP & On-Chain Explorer**: clickable SVG system topology (`Full system`, `x402 Verdict`, `Guarded Swap`, `GapTooWide Revert`, `ENSv2 Discovery`) & Node Inspector, live `AssayGuard` `20%–80%` WHBAR/USDC float band meter & Mirror Node decoded execution/HCS tables, interactive `POST /mcp` JSON-RPC 2.0 playground (`Decoded result` / `Raw JSON-RPC`, `Copy cURL`), copy-paste client configs (Claude Code, Cursor, Codex, MCP Inspector, REST), and WebMCP registration |
+| `GET /llms.txt` | Free | Plain-text machine-readable guide indexing REST, x402, MCP tools/resources/prompts, WebMCP, ENSv2, and verified contract anchors |
 | `GET /v1/integrity/HBAR` | `$0.01 USDC` (`$0.02` at `warn`/`halt`) | Fresh (`<= 120s`) EIP-712 signed verdict over Hedera x402 (`PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE`) |
 | `GET /v1/preview/HBAR` | Free | 5-minute delayed signed snapshot (`historical: true`) |
 | `GET /v1/snapshot/:id` | Free | Stored signed snapshot lookup |
 | `GET /v1/verify/:id` & `POST /v1/verify` | Free | EIP-712 signature check + Hedera Mirror Node block-pinned state replay |
 | `GET /v1/check-trade` | Free | Simulate `AssayGuard` (`ALLOW`/`REVERT`, `max(minOutQuote, oracleFloor)`) against preview data |
 | `GET /v1/ens/resolve` | Free | Sepolia ENSv2 root + `referee.*` + `trader.*` + ENSIP-25/31 resolution (60s bounded TTL cache) |
+| `GET /v1/onchain` | Free | Cached (30s TTL) Hedera Mirror Node snapshot of `AssayGuard` WHBAR/USDC balances, recent contract executions, Trader balances, HCS topic messages, and Sourcify verification links |
 | `GET /v1/ledger` | Free | Public clearinghouse books (`revenueUsd`, `externalRevenueUsd`, `costUsd`, `netUsd`, `runwayDays`, HCS events, last 50 shadow decisions) |
-| `POST /mcp` | Free | Stateless MCP v1 JSON endpoint exposing read-only `get_integrity`, `check_trade` (`amountIn` or `amountHbar`), and `verify_snapshot` (supports raw `snapshot` or stored `snapshotId` plus fail-closed `ensName` signer verification). The browser also registers read-only tools via `document.modelContext` WebMCP |
+| `POST /mcp` | Free | Stateless MCP v1 Streamable HTTP JSON endpoint (`GET`/`DELETE` return `405` with `Allow: POST`) exposing 5 read-only tools (`get_integrity`, `check_trade`, `verify_snapshot`, `get_ledger`, `resolve_agent_identity`, `readOnlyHint: true`), 3 native `assay://` resources (`assay://integrity/hbar/preview`, `assay://ledger/summary`, `assay://onchain/topology`), and 2 prompts (`pre_trade_safety_audit`, `verify_assay_provenance`). Both `/` and `/agents` also register all 5 read-only tools via `document.modelContext` WebMCP |
 | `GET /.well-known/agent-card.json` | Free | A2A agent card |
 | `GET /.well-known/erc8004-registration.json` | Free | ERC-8004 `tokenURI` registration metadata |
 | `GET /health` | Free | Liveness, uptime, configured referee signer, snapshot age, and pending HCS outbox depth |
@@ -270,9 +273,9 @@ Inspect the buyer CLI offline (zero network calls, zero secrets):
 
 > **Tested with properties checked — NOT formally verified.** Full details, invariants, mutation logs, and explicit assumptions are documented in [`VERIFICATION.md`](./VERIFICATION.md).
 
-- **Foundry On-Chain Guard Suite (`contracts/test/`):** `42` passing Foundry tests across 2 suites (`41` unit/edge/audit/fuzz tests × `1,000` runs in `AssayGuard.t.sol` + `1` stateful invariant suite checking `4` invariants over `256` runs × `32` depth = `8,192` handler calls in `AssayGuard.invariant.t.sol`, zero reverts), plus **10 / 10 (100%)** deliberately injected single-line mutations caught (`M1–M10`).
-- **Off-Chain Property & Integration Suites (`test/`):** **`142 / 142` passing Vitest tests across `14` files** covering `fast-check` property math (gap symmetry, negative-infinity tick flooring, monotonic oracle floors, exact worked example `1,000 WHBAR` -> `>= 52.063154 USDC`), SQLite replay protection & FIFO HCS outbox, x402 facilitator integration, security audit regressions, AI SDK v7 clamped loop, Sepolia ENSv2 resolution, stateless `POST /mcp` (`amountHbar`, `snapshotId`, fail-closed `ensName` signer checks), strict-OKLCH Live Instrument UI (`NumberFlow`, live `$0.01`/`$0.02 surge` x402 price badge, 3-gate strip `Oracle Fresh`/`Bounds Clear`/`Guard <= 150 bps`, Calibration Inspector, 4-step replay, `/r/:id`, Fleet Panel & `#permissions-matrix`, standalone `Integrate Assay` snippets), Hedera Agent Kit v4 `AssayPriceIntegrityPolicy`, `AssayAuditHook`, & `AssayCheckTool`, and Saturday deployment/registration/delegated ENSv2 status updater (`scripts/update-ens-status.ts`) builders.
-- **Explicit Trust Assumptions:** Off-chain historical replays trust the configured Hedera Mirror Node; on-chain `AssayGuard` swaps assume Chainlink's 4-of-9 proxy multisig is non-malicious and pool `0.0.3964804` holds `>= 30 minutes` of `observe()` history (failing closed via `StaleOracle`, `BoundHit`, or `TwapUnavailable` otherwise); `owner` key remains strictly off-server. No Halmos, Certora, Kontrol, or TLA+ formal proof has been executed yet (post-hackathon roadmap).
+- **Foundry On-Chain Guard Suite (`contracts/test/`):** **`43 / 43` passing Foundry tests across `2` suites** (`42` unit/edge/audit/fuzz tests × `1,000` runs in `AssayGuard.t.sol`, including `MAX_VOLUME_ENTRIES` cap & same-timestamp coalescing, + `1` stateful invariant suite checking `4` invariants over `256` runs × `32` depth = `8,192` handler calls in `AssayGuard.invariant.t.sol`, zero reverts), plus **10 / 10 (100%)** deliberately injected single-line mutations caught (`M1–M10`).
+- **Off-Chain Property & Integration Suites (`test/`):** **`169 / 169` passing Vitest tests across `15` files** covering `fast-check` property math (gap symmetry, negative-infinity tick flooring, monotonic oracle floors, exact worked example `1,000 WHBAR` -> `>= 52.063154 USDC`), SQLite strict-FIFO HCS outbox & replay protection, x402 `AsyncLocalStorage` spend-cap/stream-limit/header-type guards, cached Mirror Node on-chain aggregator (`/v1/onchain` entity-ID & same-origin pagination fallback, `Error(string)`/`0x61...604052` deploy & HCS decoders, `test/onchain.overview.test.ts`), fail-closed `/v1/verify`, stateless `POST /mcp` (5 bounded tools, 3 resources, 2 sanitized prompts), rate-limited `/v1/onchain`, & `/llms.txt` (`test/server.routes.test.ts`, `test/security.audit.test.ts`), AI SDK v7 clamped loop (`ReceiptStatusError` revert decoding, `hashScanTxUrl` normalization, USD8 dust floor clamp), Sepolia ENSv2 RFC 1035 validation & zero-address fail-closed resolution (`test/ens.resolver.test.ts`), strict-OKLCH Live Instrument UI + `/agents` Explorer & MCP Playground (Apple/Linear de-boxed surfaces, frosted header, a11y live-region & `44px` touch polish, `NumberFlow`, live `$0.01`/`$0.02 surge` x402 price badge, 3-gate strip `Oracle Fresh`/`Bounds Clear`/`Guard <= 150 bps`, Calibration Inspector, 4-step replay, `/r/:id`, orthogonal topology SVG with `clipPath` & `GapTooWide Revert` scenario, GPU `scaleX` float band meter, roving-tabindex & `390px` responsive layout, Fleet Panel & `#permissions-matrix`, 5 WebMCP tools; `17` tests in `test/web.page.test.ts`), Hedera Agent Kit v4 `AssayPriceIntegrityPolicy`, `AssayAuditHook`, & `AssayCheckTool`, and deployment/registration/delegated ENSv2 status updater scripts.
+- **Explicit Trust Assumptions:** Off-chain historical replays trust the configured Hedera Mirror Node; on-chain `AssayGuard` swaps assume Chainlink's 4-of-9 proxy multisig is non-malicious and pool `0.0.3964804` (`0xC5B707348dA504E9Be1bD4E21525459830e7B11d`) holds `>= 30 minutes` of `observe()` history (failing closed via `StaleOracle`, `BoundHit`, or `TwapUnavailable` otherwise); `owner` key remains strictly off-server. No Halmos, Certora, Kontrol, or TLA+ formal proof has been executed yet (post-hackathon roadmap).
 
 ---
 
@@ -370,4 +373,19 @@ Assay uses AI coding tools under strict human architectural direction, security 
 - **Chronological Component & Session Log:** [`docs/ai-log.md`](./docs/ai-log.md)
 - **Sanitized Prompt Archive:** [`docs/prompts/`](./docs/prompts/README.md) (recorded via `./scripts/log-prompt.sh`)
 - **Agent Operating Brief:** [`AGENTS.md`](./AGENTS.md)
-- **Verification & Demo Materials:** [`VERIFICATION.md`](./VERIFICATION.md), [`docs/SUBMISSION_AUDIT.md`](./docs/SUBMISSION_AUDIT.md), [`docs/DEMO_SCRIPT.md`](./docs/DEMO_SCRIPT.md)
+- **Verification & Demo Materials:** [`VERIFICATION.md`](./VERIFICATION.md), [`docs/SUBMISSION_AUDIT.md`](./docs/SUBMISSION_AUDIT.md), [`docs/SUBMISSION_FORM.md`](./docs/SUBMISSION_FORM.md), [`docs/DEMO_SCRIPT.md`](./docs/DEMO_SCRIPT.md)
+
+---
+
+## Security Note
+
+- **Key custody:** The `Owner` private key never touches the production VPS or `.env` and stays in a local encrypted Foundry keystore / hardware wallet. Only the bounded `Trader` (`0.0.10976821`) and zero-balance `Referee` (`0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd`) keys live on the server (`chmod 600 .env`).
+- **Spending controls:** `AssayGuard.sol` (`0.0.10978610`) locks the pool, router, tokens, and fee as constructor immutables; enforces per-trade (`$10`), rolling 24-hour (`$30`), and `$0.50` `DustTrade()` limits; requires oracle/30m-TWAP agreement (`<= 150 bps`) and `max(minOutQuote, oracleFloor)` post-swap balance deltas; and resets router allowance to `0`. Outgoing x402 purchases enforce an `AsyncLocalStorage`-correlated `$0.05 USDC` cap, HTTPS-only URLs without credentials, `redirect: 'error'`, and streaming response byte limits.
+- **Trusted services:** Live swaps trust Chainlink `HBAR/USD` & `USDC/USD` proxies (with aggregator `minAnswer`/`maxAnswer` circuit breakers), SaucerSwap V2 pool `0.0.3964804` (`0xC5B707348dA504E9Be1bD4E21525459830e7B11d`) having `>= 30m` observation history, and SwapRouter `0.0.3949434`. Off-chain historical replays and pre-broadcast dry-runs trust the configured Hedera Mirror Node (`mainnet-public.mirrornode.hedera.com`), x402 settlement verification trusts Blocky402 (`api.blocky402.com`) for `/verify` & `/settle`, and ENS discovery trusts Ethereum Sepolia `UniversalResolver` (`0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe`).
+- **Known limitations:** Single HBAR/USDC pair (`0.0.3964804`); `AssayGuard.sol` and off-chain math are **tested with properties checked — NOT formally verified** (no Halmos, Certora, Kontrol, hevm, or TLA+ proof has been run; see [`VERIFICATION.md`](./VERIFICATION.md)).
+
+---
+
+## License
+
+Licensed under the [MIT License](./LICENSE).

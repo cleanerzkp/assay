@@ -131,6 +131,10 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
       </form>
 
       <div class="header-controls">
+        <nav class="header-nav" aria-label="Primary views">
+          <a class="nav-pill" href="/" aria-current="page">Instrument</a>
+          <a class="nav-pill" href="/agents">Agents &amp; MCP</a>
+        </nav>
         <button id="theme-toggle" class="btn btn-secondary" type="button" aria-pressed="false">
           <span class="theme-icon-wrap" aria-hidden="true">
             <svg class="btn-svg theme-icon-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -215,7 +219,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
         </div>
 
         <div class="ruler-stage" aria-label="Precision divergence ruler from 0 to 300 basis points">
-          <div class="ruler-headroom-rail" aria-live="polite">
+          <div class="ruler-headroom-rail">
             <div id="ruler-headroom-carrier" class="ruler-headroom-carrier">
               <span id="ruler-headroom-pill" class="ruler-headroom-pill mono" data-status="ok">Awaiting reading</span>
             </div>
@@ -547,7 +551,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             <p class="plate-note">Sepolia ENSv2 records and delegated subnames</p>
           </div>
           <div class="plate-body">
-            <div id="ens-content" aria-live="polite">
+            <div id="ens-content">
               <div class="skeleton-stack" aria-hidden="true">
                 <div class="skeleton-block sk-banner"></div>
                 <div class="skeleton-row"><span class="skeleton-bar sk-key"></span><span class="skeleton-bar sk-val-md"></span></div>
@@ -565,7 +569,10 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
             </div>
 
             <div id="permissions-matrix" class="perm-section">
-              <div class="sub-heading-row"><h3 class="sub-heading">Agent permissions and scope</h3></div>
+              <div class="sub-heading-row">
+                <h3 class="sub-heading">Agent permissions and scope</h3>
+                <a href="/agents">Open interactive topology &amp; MCP playground</a>
+              </div>
               <div class="perm-list">
                 <div class="perm-row">
                   <div class="perm-head">
@@ -600,7 +607,7 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
                     <span class="perm-actor">MCP and WebMCP</span>
                     <span class="perm-badge">Read-only</span>
                   </div>
-                  <p class="perm-scope">POST /mcp and document.modelContext expose get_integrity, check_trade, verify_snapshot with readOnlyHint: true. Zero custody.</p>
+                  <p class="perm-scope">POST /mcp and document.modelContext expose get_integrity, check_trade, verify_snapshot, get_ledger, resolve_agent_identity with readOnlyHint: true, plus 3 resources and 2 prompts. Zero custody.</p>
                 </div>
                 <div class="perm-row">
                   <div class="perm-head">
@@ -620,6 +627,9 @@ export function renderLivePage(opts: LivePageRenderOptions): string {
   <footer class="instrument-footer">
     <div class="wrap footer-inner">
       <nav class="footer-links" aria-label="Machine-readable endpoints">
+        <a href="/agents">Agents &amp; MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/v1/onchain">On-chain JSON</a>
         <a href="/.well-known/agent-card.json">Agent card</a>
         <a href="/.well-known/erc8004-registration.json">ERC-8004 registration</a>
         <a href="/v1/preview/HBAR">Preview JSON</a>

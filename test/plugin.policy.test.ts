@@ -609,4 +609,55 @@ describe('AssayPriceIntegrityPolicy', () => {
     expect(result.kind).toBe('success');
     expect(policy.getLastVerdict()?.verification).toBeNull();
   });
+
+  it('fails closed when response body stalls past timeoutMs after headers or exceeds byte cap', async () => {
+    const slowBodyFetch: typeof fetch = vi.fn(async (_input, init) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"id":'));
+          init?.signal?.addEventListener('abort', () => {
+            try {
+              controller.error(init.signal?.reason ?? new Error('aborted'));
+            } catch {
+              // stream already closed
+            }
+          });
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+
+    const slowPolicy = new AssayPriceIntegrityPolicy({
+      fetchFn: slowBodyFetch,
+      timeoutMs: 25,
+      nowMs: () => NOW_MS,
+    });
+    const slowApi = createApiWithPolicy(slowPolicy);
+    const slowRes = classifyToolResult(
+      transactionToolOutputParser(await slowApi.run('saucerswap_swap_tool', { sellHbar: true, amountIn: 1 })),
+    );
+    expect(slowRes.kind).toBe('failure');
+    if (slowRes.kind === 'failure') {
+      expect(slowRes.error).toContain(ASSAY_POLICY_ERROR_PREFIX);
+      expect(slowRes.error).toContain('timed out');
+    }
+
+    const hugeFetch: typeof fetch = vi.fn(async () => {
+      const bigPayload = JSON.stringify({ pad: 'a'.repeat(300_000) });
+      return new Response(bigPayload, { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const cappedPolicy = new AssayPriceIntegrityPolicy({
+      fetchFn: hugeFetch,
+      nowMs: () => NOW_MS,
+    });
+    const cappedApi = createApiWithPolicy(cappedPolicy);
+    const cappedRes = classifyToolResult(
+      transactionToolOutputParser(await cappedApi.run('saucerswap_swap_tool', { sellHbar: true, amountIn: 1 })),
+    );
+    expect(cappedRes.kind).toBe('failure');
+    if (cappedRes.kind === 'failure') {
+      expect(cappedRes.error).toContain(ASSAY_POLICY_ERROR_PREFIX);
+      expect(cappedRes.error).toContain('exceeded');
+    }
+  });
 });

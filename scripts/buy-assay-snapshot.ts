@@ -17,6 +17,7 @@ import {
   verifySnapshotSignature,
   type SignatureVerificationResult,
 } from '../src/snapshot/signer.js';
+import { assertValidSignedSnapshot } from '../src/snapshot/validate.js';
 import type { HederaNetwork, SignedSnapshot } from '../src/types.js';
 import {
   createHederaX402Fetch,
@@ -62,6 +63,25 @@ export interface BuyCliArgs {
   maxAmountUsdcRaw: bigint;
 }
 
+function validateTargetUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid target URL: "${rawUrl}"`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Target URL must not contain embedded credentials');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+    throw new Error(`Target URL must use https:// (got "${parsed.protocol}")`);
+  }
+  return trimmed;
+}
+
 export function parseBuyCliArgs(argv: string[]): BuyCliArgs {
   let dryRun = false;
   let json = false;
@@ -70,34 +90,53 @@ export function parseBuyCliArgs(argv: string[]): BuyCliArgs {
   let expectedSigner: Address = ASSAY_EXPECTED_SIGNER;
   let maxAmountUsdcRaw = DEFAULT_MAX_BUY_AMOUNT_USDC_RAW;
 
+  const nextValue = (index: number, flag: string): string => {
+    const val = argv[index + 1];
+    if (!val || val.startsWith('--')) {
+      throw new Error(`Unknown or incomplete argument: ${flag}`);
+    }
+    return val;
+  };
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--json') {
       json = true;
-    } else if (arg === '--url' && argv[i + 1]) {
-      url = argv[++i]!;
-    } else if (arg === '--network' && argv[i + 1]) {
-      const rawNet = argv[++i]!;
+    } else if (arg === '--url') {
+      url = validateTargetUrl(nextValue(i, arg));
+      i += 1;
+    } else if (arg === '--network') {
+      const rawNet = nextValue(i, arg);
+      i += 1;
       if (rawNet !== 'mainnet' && rawNet !== 'testnet') {
         throw new Error(`Invalid --network "${rawNet}" (expected mainnet or testnet)`);
       }
       network = rawNet;
-    } else if (arg === '--expected-signer' && argv[i + 1]) {
-      const rawSigner = argv[++i]!;
+    } else if (arg === '--expected-signer') {
+      const rawSigner = nextValue(i, arg);
+      i += 1;
       if (!EVM_ADDRESS_REGEX.test(rawSigner)) {
         throw new Error(`Invalid --expected-signer EVM address: "${rawSigner}"`);
       }
       expectedSigner = rawSigner as Address;
-    } else if (arg === '--max-usdc-raw' && argv[i + 1]) {
-      maxAmountUsdcRaw = BigInt(argv[++i]!);
+    } else if (arg === '--max-usdc-raw') {
+      const rawMax = nextValue(i, arg);
+      i += 1;
+      if (!/^\d+$/.test(rawMax)) {
+        throw new Error(`Invalid --max-usdc-raw integer: "${rawMax}"`);
+      }
+      maxAmountUsdcRaw = BigInt(rawMax);
+      if (maxAmountUsdcRaw <= 0n) {
+        throw new Error(`--max-usdc-raw must be positive, got "${rawMax}"`);
+      }
     } else {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
 
-  return { dryRun, json, url, network, expectedSigner, maxAmountUsdcRaw };
+  return { dryRun, json, url: validateTargetUrl(url), network, expectedSigner, maxAmountUsdcRaw };
 }
 
 export function formatDryRunSummary(args: BuyCliArgs): string {
@@ -135,7 +174,7 @@ export async function buyAssaySnapshot(
   opts: BuyAssaySnapshotOptions,
 ): Promise<BuyAssaySnapshotResult> {
   const network = opts.network ?? 'mainnet';
-  const url = opts.url ?? ASSAY_INTEGRITY_URL;
+  const url = validateTargetUrl(opts.url ?? ASSAY_INTEGRITY_URL);
   const expectedSigner = opts.expectedSigner ?? ASSAY_EXPECTED_SIGNER;
   const chainId = opts.chainId ?? (network === 'testnet' ? 296 : 295);
   const timeoutMs = opts.timeoutMs ?? 15_000;
@@ -155,6 +194,7 @@ export async function buyAssaySnapshot(
   const res = await x402Fetch(url, {
     method: 'GET',
     headers: { Accept: 'application/json' },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
 
@@ -162,7 +202,7 @@ export async function buyAssaySnapshot(
     throw new Error(`Assay x402 purchase failed with HTTP ${res.status} from ${url}`);
   }
 
-  const snapshot = (await res.json()) as SignedSnapshot;
+  const snapshot = assertValidSignedSnapshot(await res.json(), '[buy-assay-snapshot]');
   const verification = await verifySnapshotSignature(snapshot, expectedSigner, chainId);
   if (!verification.valid) {
     throw new Error(

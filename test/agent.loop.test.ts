@@ -1,7 +1,24 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { encodeAbiParameters, encodeErrorResult, type Address, type Hex } from 'viem';
-import { loadConfig } from '../src/config.js';
+import {
+  AccountId,
+  Client,
+  ContractExecuteTransaction,
+  ContractId,
+  PrivateKey,
+  ReceiptStatusError,
+  Status,
+  TransactionId,
+  TransactionReceipt,
+} from '@hiero-ledger/sdk';
+import {
+  encodeAbiParameters,
+  encodeErrorResult,
+  hexToBytes,
+  type Address,
+  type Hex,
+} from 'viem';
+import { HEDERA_ADDRESSES, hashScanTxUrl, loadConfig } from '../src/config.js';
 import {
   AGENT_DECIDER_INSTRUCTIONS,
   buildDecisionPrompt,
@@ -13,10 +30,12 @@ import {
 } from '../src/agent/index.js';
 import {
   ASSAY_GUARD_ABI,
+  createHederaGuardSubmitter,
   decodeGuardRevert,
   encodeGuardExecute,
   type GuardSubmitFn,
 } from '../src/guard/index.js';
+import { createMirrorNodeClient } from '../src/snapshot/index.js';
 import type {
   HcsMessageType,
   HcsOutboxRow,
@@ -459,6 +478,48 @@ describe('agent decider & guard ABI safety', () => {
     });
     expect(decodeGuardRevert(staleErrHex)).toBe('StaleOracle');
   });
+
+  it('labels Chainlink oracle ages against the 90,000s 25h heartbeat and states the 1.5pp rebalance threshold', () => {
+    const config = loadConfig({ HEDERA_NETWORK: 'mainnet' });
+    const baseSnapshot = makeSnapshot();
+    const nowSec = 1_765_000_000;
+
+    const freshPrompt = buildDecisionPrompt({
+      snapshot: {
+        ...baseSnapshot,
+        oracle: {
+          ...baseSnapshot.oracle,
+          usdcUsd: {
+            ...baseSnapshot.oracle.usdcUsd,
+            updatedAt: nowSec - 58_000,
+          },
+        },
+      },
+      portfolio: makePortfolio(),
+      config,
+      nowSec,
+    });
+    expect(freshPrompt).toContain('oracle_usdc_usd_age_sec: 58000 (freshness limit: 90000s / 25h; FRESH');
+    expect(AGENT_DECIDER_INSTRUCTIONS).toContain('90,000s / 25h');
+    expect(AGENT_DECIDER_INSTRUCTIONS).toContain('at least 1.5 percentage points');
+
+    const stalePrompt = buildDecisionPrompt({
+      snapshot: {
+        ...baseSnapshot,
+        oracle: {
+          ...baseSnapshot.oracle,
+          usdcUsd: {
+            ...baseSnapshot.oracle.usdcUsd,
+            updatedAt: nowSec - 95_000,
+          },
+        },
+      },
+      portfolio: makePortfolio(),
+      config,
+      nowSec,
+    });
+    expect(stalePrompt).toContain('oracle_usdc_usd_age_sec: 95000 (freshness limit: 90000s / 25h; STALE');
+  });
 });
 
 describe('agent loop execution, dry-run gating, and HCS logging', () => {
@@ -562,7 +623,9 @@ describe('agent loop execution, dry-run gating, and HCS logging', () => {
     expect(submitTx).toHaveBeenCalledTimes(1);
     expect(result.execution?.status).toBe('executed');
     expect(result.execution?.txId).toBe('0.0.12345@1765000000.123456789');
-    expect(result.execution?.hashScanUrl).toContain('https://hashscan.io/mainnet/transaction/');
+    expect(result.execution?.hashScanUrl).toBe(
+      'https://hashscan.io/mainnet/transaction/0.0.12345-1765000000-123456789',
+    );
     expect(result.execution?.amountOutRaw).toBe(4_980000n);
 
     expect(executedTrades).toHaveLength(1);
@@ -705,5 +768,230 @@ describe('agent loop execution, dry-run gating, and HCS logging', () => {
     // Subsequent runOnce returns null once stopped
     const afterStop = await activeLoop.runOnce();
     expect(afterStop).toBeNull();
+  });
+
+  it('normalizes Hedera @ transaction IDs to HashScan hyphen format while preserving hashes', () => {
+    expect(hashScanTxUrl('mainnet', '0.0.10976821@1765000000.123456789')).toBe(
+      'https://hashscan.io/mainnet/transaction/0.0.10976821-1765000000-123456789',
+    );
+    expect(hashScanTxUrl('testnet', ' 0.0.10976821-1765000000-123456789 ')).toBe(
+      'https://hashscan.io/testnet/transaction/0.0.10976821-1765000000-123456789',
+    );
+    expect(hashScanTxUrl('mainnet', '0xdeadbeef')).toBe(
+      'https://hashscan.io/mainnet/transaction/0xdeadbeef',
+    );
+  });
+
+  it('serializes ContractExecuteTransaction with non-long-zero mainnet guard EVM address', () => {
+    const mainnetGuard: Address = '0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d';
+    const contractId = ContractId.fromEvmAddress(0, 0, mainnetGuard);
+    expect(contractId.toEvmAddress()).toBe('2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d');
+    expect(contractId.toString()).toBe('0.0.2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d');
+
+    const calldata = encodeGuardExecute({
+      sellHbar: true,
+      amountIn: 50_00000000n,
+      minOutQuote: 2_500000n,
+      deadline: 1_765_000_180n,
+    });
+
+    const client = Client.forMainnet();
+    try {
+      const tx = new ContractExecuteTransaction()
+        .setContractId(contractId)
+        .setGas(1_500_000)
+        .setFunctionParameters(hexToBytes(calldata))
+        .setNodeAccountIds([AccountId.fromString('0.0.3')])
+        .setTransactionId(TransactionId.fromString('0.0.10976821@1765000000.123456789'))
+        .freezeWith(client);
+
+      const serialized = tx.toBytes();
+      expect(tx.contractId?.toEvmAddress()).toBe('2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d');
+      expect(Buffer.from(serialized).toString('hex')).toContain(
+        '2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d',
+      );
+    } finally {
+      client.close();
+    }
+  });
+
+  it('reads WHBAR and USDC balances of non-long-zero guard EVM address via Mirror Node in runAgentCycle', async () => {
+    const mainnetGuard: Address = '0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d';
+    const config = loadConfig({
+      HEDERA_NETWORK: 'mainnet',
+      GUARD_ADDRESS: mainnetGuard,
+      MAX_TRADE_USD: '10',
+      MAX_DAILY_USD: '30',
+    });
+    const { store } = createMemoryStore();
+
+    const calls: Array<{ to: string; from?: string; estimate?: boolean; gas?: number; data: string }> =
+      [];
+    const fetchFn: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        to: string;
+        from?: string;
+        estimate?: boolean;
+        gas?: number;
+        data: string;
+      };
+      calls.push(body);
+
+      if (body.to.toLowerCase() === HEDERA_ADDRESSES.mainnet.whbarEvm.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            result: encodeAbiParameters([{ type: 'uint256' }], [400_00000000n]),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (body.to.toLowerCase() === HEDERA_ADDRESSES.mainnet.usdcEvm.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            result: encodeAbiParameters([{ type: 'uint256' }], [18_000000n]),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (body.to.toLowerCase() === mainnetGuard.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            result: encodeAbiParameters([{ type: 'uint256' }], [2_980000n]),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected target', { status: 404 });
+    };
+
+    const mirror = createMirrorNodeClient('https://mainnet.mirrornode.hedera.com', {
+      fetchFn,
+      cacheTtlMs: 0,
+      maxRetries: 0,
+    });
+    const submitTx = vi.fn<GuardSubmitFn>(async () => ({
+      txId: '0.0.10976821@1765000000.123456789',
+      status: 'executed',
+      amountOutRaw: 2_980000n,
+    }));
+
+    const state: AgentLoopState = {
+      lastStatus: null,
+      lastBeatAtSec: null,
+    };
+    let observedPrompt = '';
+    const result = await runAgentCycle({
+      config,
+      store,
+      mirror,
+      state,
+      operatorEvm: OPERATOR_EVM,
+      submitTx,
+      buildSnapshotFn: async () => makeSnapshot({ id: store.nextSnapshotId() }),
+      generateDecisionFn: async (req) => {
+        observedPrompt = req.prompt;
+        return {
+          action: 'rebalance',
+          sellHbar: true,
+          amountUsd: 3,
+          reason: 'Trim HBAR against funded guard balances',
+        };
+      },
+      nowSec: () => 1_765_000_000,
+    });
+
+    // (400 * $0.05274889 + 18 * $1.00) / $0.50 default daily burn = 78.199112 runwayDays
+    expect(state.lastRunwayDays).toBeCloseTo(78.199112, 4);
+    expect(observedPrompt).toContain('400');
+    expect(observedPrompt).toContain('18');
+    expect(result.clamped.final.action).toBe('rebalance');
+    expect(result.clamped.amountInRaw).toBeGreaterThan(0n);
+
+    const guardSuffix = mainnetGuard.slice(2).toLowerCase();
+    const whbarCall = calls.find(
+      (c) => c.to.toLowerCase() === HEDERA_ADDRESSES.mainnet.whbarEvm.toLowerCase(),
+    );
+    const usdcCall = calls.find(
+      (c) => c.to.toLowerCase() === HEDERA_ADDRESSES.mainnet.usdcEvm.toLowerCase(),
+    );
+    const dryRunCall = calls.find((c) => c.to.toLowerCase() === mainnetGuard.toLowerCase());
+
+    expect(whbarCall?.data.toLowerCase()).toContain(guardSuffix);
+    expect(usdcCall?.data.toLowerCase()).toContain(guardSuffix);
+    expect(dryRunCall).toMatchObject({
+      estimate: false,
+      from: OPERATOR_EVM,
+      to: mainnetGuard,
+      gas: 1_500_000,
+    });
+    expect(submitTx).toHaveBeenCalledWith(
+      expect.objectContaining({ guardAddress: mainnetGuard, gas: 1_500_000 }),
+    );
+    expect(result.execution?.hashScanUrl).toBe(
+      'https://hashscan.io/mainnet/transaction/0.0.10976821-1765000000-123456789',
+    );
+  });
+
+  it('decodes GapTooWide custom error when consensus receipt fails with ReceiptStatusError', async () => {
+    const revertData = encodeErrorResult({
+      abi: ASSAY_GUARD_ABI,
+      errorName: 'GapTooWide',
+      args: [295],
+    });
+    const txId = TransactionId.fromString('0.0.10976821@1765000000.123456789');
+    const setValidateReceiptStatus = vi.fn().mockReturnThis();
+    const queryExecute = vi.fn(async () => ({
+      receipt: { status: Status.ContractRevertExecuted },
+      contractFunctionResult: {
+        bytes: hexToBytes(revertData),
+        errorMessage: 'CONTRACT_REVERT_EXECUTED',
+      },
+    }));
+
+    vi.spyOn(ContractExecuteTransaction.prototype, 'execute').mockResolvedValue({
+      transactionId: txId,
+      getRecord: vi.fn(async () => {
+        throw new ReceiptStatusError({
+          status: Status.ContractRevertExecuted,
+          transactionId: txId,
+          transactionReceipt: TransactionReceipt._fromProtobuf({
+            receipt: { status: Status.ContractRevertExecuted._code },
+          }),
+        });
+      }),
+      getRecordQuery: vi.fn(() => ({
+        setValidateReceiptStatus,
+        execute: queryExecute,
+      })),
+    } as never);
+
+    try {
+      const submitter = createHederaGuardSubmitter({
+        network: 'mainnet',
+        accountId: '0.0.10976821',
+        privateKey: PrivateKey.generateECDSA().toStringRaw(),
+      });
+
+      const res = await submitter({
+        guardAddress: '0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d',
+        calldata: encodeGuardExecute({
+          sellHbar: true,
+          amountIn: 50_00000000n,
+          minOutQuote: 2_500000n,
+          deadline: 1_765_000_180n,
+        }),
+        gas: 1_500_000,
+      });
+
+      expect(setValidateReceiptStatus).toHaveBeenCalledWith(false);
+      expect(queryExecute).toHaveBeenCalledTimes(1);
+      expect(res).toEqual({
+        txId: '0.0.10976821@1765000000.123456789',
+        status: 'reverted',
+        error: 'GapTooWide(295)',
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
