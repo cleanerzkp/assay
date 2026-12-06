@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import type { LivePageRenderOptions } from '../src/types.js';
 import {
@@ -99,6 +100,58 @@ describe('renderLivePage', () => {
     const html = renderLivePage(BASE_OPTS);
     expect(html).not.toContain('·');
     expect(html).not.toContain('→');
+  });
+
+  it('rechecks a pinned replay when late ENS resolves a different signer and forgets the previous name', async () => {
+    const fallback = '0x' + '1a'.repeat(20);
+    const otherSigner = '0x' + '2b'.repeat(20);
+    const bootstrap = { ...BASE_OPTS, initialSnapshotId: 'snapshot-1', refereeAddress: fallback };
+    const form = new EventTarget();
+    const input = { value: bootstrap.ensName };
+    const replay = { innerHTML: '', querySelector: () => null };
+    const elements: Record<string, unknown> = {
+      'assay-bootstrap': { textContent: JSON.stringify(bootstrap) },
+      'ens-form': form, 'ens-input': input, 'replay-result': replay,
+    };
+    const requests: string[] = [];
+    let ens = Promise.withResolvers<Response>();
+    const settle = () => new Promise<void>(done => setImmediate(done));
+    runInNewContext(buildClientScript(), {
+      AbortController,
+      window: { location: { origin: bootstrap.publicBaseUrl } },
+      document: {
+        documentElement: { dataset: {} }, getElementById: (id: string) => elements[id] ?? null,
+        querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {},
+      },
+      fetch: async (url: string) => {
+        if (url.startsWith('/v1/ens/resolve')) return ens.promise;
+        if (url.startsWith('/v1/snapshot/')) return Response.json({ id: 'snapshot-1', status: 'ok', signer: fallback });
+        if (url.startsWith('/v1/verify/')) {
+          const expected = new URL(url, bootstrap.publicBaseUrl).searchParams.get('expectedSigner')!;
+          requests.push(expected.toLowerCase());
+          const match = expected.toLowerCase() === fallback;
+          return Response.json({ verified: match, signatureValid: true, signerMatchesExpected: match, recoveredSigner: fallback });
+        }
+        return Response.json({});
+      },
+    });
+    await settle();
+    expect(requests).toEqual([fallback]);
+    expect(replay.innerHTML).toContain('Verified:');
+    ens.resolve(Response.json({ name: input.value, resolved: true, signerAddress: otherSigner }));
+    await settle();
+    expect(requests).toEqual([fallback, otherSigner]);
+    expect(replay.innerHTML).toContain('Verification failed:');
+
+    ens = Promise.withResolvers<Response>();
+    input.value = 'a-different-name.eth';
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(requests).toEqual([fallback, otherSigner, fallback]);
+    ens.resolve(Response.json({ name: input.value, resolved: true, signerAddress: fallback.toUpperCase() }));
+    await settle();
+    expect(requests).toHaveLength(3);
+    expect(replay.innerHTML).toContain('Verified:');
   });
 
   it('parses buildClientScript() cleanly with zero JavaScript syntax errors', () => {
@@ -355,7 +408,7 @@ describe('renderLivePage', () => {
     // Scoped live regions: headroom rail & ENS container must not spam boot announcements; manual ENS submit announces explicitly
     expect(html).toContain('<div class="ruler-headroom-rail">');
     expect(html).toContain('<div id="ens-content">');
-    expect(script).toContain("announceStatus('Resolved ENSv2 identity for ' + ensResult.value.name)");
+    expect(script).toContain("announceStatus('Resolved ENSv2 identity for ' + ensVal.name)");
     expect(script).toContain("var announceLabel = doneLabel || ('Copied ' + rawAria);");
 
     // Screen-reader status labels on replay stepper steps
@@ -681,8 +734,11 @@ describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
     // Final visual polish guards: baseline-aligned bps, no duplicate OK echo, nowrap age/num, exact intrinsic sizes
     expect(ASSAY_STYLES).toContain('padding-bottom: 0.16em;');
     expect(ASSAY_STYLES).toContain('.data-table td.age-cell,\n.data-table td.num {\n  white-space: nowrap;');
-    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 260px;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 480px;');
     expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 580px;');
+    expect(ASSAY_STYLES).toContain('min-height: 15.75rem;');
+    expect(ASSAY_STYLES).toContain('#shareable-replay-banner ~ .instrument-grid #replay-result {\n  min-height: 410px;\n}');
+    expect(script).toContain('Promise.allSettled(followUps)');
     expect(script).toContain("if (reasonCode === wordText) {\n        reason.setAttribute('hidden', '');");
   });
 });
