@@ -1771,7 +1771,9 @@ export function buildClientScript(): string {
     bootSeq += 1;
     var seq = bootSeq;
 
+    if (cleanName.toLowerCase() !== state.ensName.toLowerCase()) state.ens = null;
     state.ensName = cleanName;
+    var pinnedReplaySigner;
     var resolveBtn = $('ens-resolve-btn');
     setButtonBusy(resolveBtn, true, 'Resolving…');
 
@@ -1792,6 +1794,10 @@ export function buildClientScript(): string {
         }
         if (force) {
           announceStatus('Resolved ENSv2 identity for ' + ensVal.name);
+        }
+        // A pinned replay can start before ENS responds, using the configured signer.
+        if (pinnedReplaySigner !== undefined && pinnedReplaySigner !== (getExpectedSigner() || '').toLowerCase()) {
+          return runReplay(bootstrap.initialSnapshotId);
         }
       },
       function (err) {
@@ -1817,6 +1823,7 @@ export function buildClientScript(): string {
           runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100),
         ];
         if (bootstrap.initialSnapshotId) {
+          pinnedReplaySigner = (getExpectedSigner() || '').toLowerCase();
           followUps.push(runReplay(snapVal.id));
         }
         return Promise.allSettled(followUps);
