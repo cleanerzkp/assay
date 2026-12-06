@@ -17,9 +17,9 @@ Built solo by `@Kacper` (`cleanerzkp`) for **ETHGlobal Agentic Markets** (Dec 3�
 | **HCS Public Ledger Topic** | Hedera mainnet (`295`) | [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874) (immutable `admin_key: null`, `submit_key` = `0.0.10976821`) | **LIVE** |
 | **Referee EIP-712 Signer** | Off-chain signer (`chainId: 295`) | `0xd217Be09Dfd2D9b502316F1CeE179f93DDD3aDFd` (zero funds; verifiable via `/health` and ENSv2) | **LIVE** |
 | **Mainnet `AssayGuard.sol` Contract** | Hedera mainnet (`295`) | [`0.0.10978610`](https://hashscan.io/mainnet/contract/0.0.10978610) / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` ([Sourcify `exact_match` `matchId: 60985160`](https://sourcify.dev/server/v2/contract/295/0x2cdebb9aa9ec1c00fc5a5a97d68653a1decc293d), [`associateTokens()` `0x2e13109c...`](https://hashscan.io/mainnet/transaction/0x2e13109c210f7c53cabee7da6901fed13e002113d64fa86797b299a9e86d81c8), funded `400 WHBAR` [`0xf4618685...`](https://hashscan.io/mainnet/transaction/0xf461868559e1241a40908e468fc6856130f38230e24c233ee0aa19c3d09655a3) + `18 USDC` [`0x2ef6050a...`](https://hashscan.io/mainnet/transaction/0x2ef6050a27ec84f4e7e5ae5746b404f2a66549d66531da390b9973e04ad61c48)) | **LIVE** |
-| **Mainnet Allowed Swap Transaction** | Hedera mainnet (`295`) | [`0xe66e9ed8...`](https://hashscan.io/mainnet/transaction/0xe66e9ed8c7ce0fb5d3a84050a2bc5a22fd7169d39c227f4952a97b9f408614cd) (`TradeExecuted` at block `103199922`, `gas_used: 1,024,161`; sold `29.72560295 WHBAR` -> `1.500394 USDC`; guard float now `370.27 WHBAR + 19.50 USDC`, `48.9% WHBAR`) + [HCS `decision` #64](https://mainnet-public.mirrornode.hedera.com/api/v1/topics/0.0.10976874/messages/64) | **LIVE** |
+| **Mainnet allowed swap · decision #219** | Hedera mainnet (`295`) | AssayGuard sold **29.72560295 WHBAR for 1.500394 USDC**. The `TradeExecuted` event is in block `103199922` (1,024,161 gas). HCS message **#64** records decision #219, snapshot `assay-000604`, and the same swap hash. [Swap on HashScan](https://hashscan.io/mainnet/transaction/0xe66e9ed8c7ce0fb5d3a84050a2bc5a22fd7169d39c227f4952a97b9f408614cd) · [HCS #64 publication on HashScan](https://hashscan.io/mainnet/transaction/0.0.10976821-1796568650-305497804) · [Message #64 on the mirror node](https://mainnet-public.mirrornode.hedera.com/api/v1/topics/0.0.10976874/messages/64) | **LIVE** |
 | **Testnet `AssayGuard` + Allowed Swap + `GapTooWide(295)` Revert** | Hedera testnet (`296`) | Guard [`0.0.11747803`](https://hashscan.io/testnet/contract/0.0.11747803) (`TestnetGapRevertDemo.s.sol`): [allowed swap `0xe0533314...`](https://hashscan.io/testnet/transaction/0xe05333142f3140dfc2f9f8246f23cc55224b7b9fea5dbbe8cb04d2cdc2583f5c) and [`GapTooWide(295)` revert `0xf65939ff...`](https://hashscan.io/testnet/transaction/0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5) | **LIVE** |
-| **External Counterparty x402 Revenue Tx** | Hedera mainnet (`295`) | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` (`$0.01 USDC` settled via Blocky402 + HCS `rev`) | Pending |
+| **External x402 sales and input purchases** | Hedera mainnet (`295`) | At 15:54 Warsaw on December 6, the ledger showed 0 external payments, 0 USDC in sales, and 0 USDC in recorded input purchases. [Live books](https://assay.assayhbar.com/v1/ledger) | Awaiting settlement |
 | **Sepolia ENSv2 Root Name & Subtree** | Ethereum Sepolia (`11155111`) | **`assayhbar.eth`** (root resolver `0xDCD86b1B4cae8e5900705E2f425205135a5c0edb`, subregistry `0x718a7c29Eb4ea703a4F2Ae85551334F20069E390`, [reveal tx `0x0166b964...`](https://eth-sepolia.blockscout.com/tx/0x0166b964820c940035003d7622aa285718be4c39422c486d86b9e5782fe905fd)); `referee.assayhbar.eth` ([`0x4a32fa34...`](https://eth-sepolia.blockscout.com/tx/0x4a32fa34d3c1d47e26bca94d219aed1c339057d7f6ca89f8ba20edfae9ed35aa) + EAC [`0xfebc20dd...`](https://eth-sepolia.blockscout.com/tx/0xfebc20dd488b1274ca0ddcc6eab08bd89f9b354ba850be80f2ad65b4b19d1bf3)); `trader.assayhbar.eth` ([`0x357ff103...`](https://eth-sepolia.blockscout.com/tx/0x357ff1032b5976fad08aa2ba05d281b9d68549a73742df8ce1f5672de0746ddb) + EAC [`0x0b6203bd...`](https://eth-sepolia.blockscout.com/tx/0x0b6203bdc16e46712b1bd88551a5bac66492eeeac578a8620b830336fe3d1009)); verified live via `UniversalResolver` (`errors: []`) | **LIVE** |
 | **ERC-8004 Agent NFT** | Hedera testnet (`296`) | **Agent `#350`** on registry `0x8004A818BFB912233c491871b3d84c89A494BD9e` ([registration tx `0x40ac9885...`](https://hashscan.io/testnet/transaction/0x40ac9885b7a9a880c8ba0878459ef36c3de4f75eb579949025a6286c158b5707)) | **LIVE** |
 | **HCS-14 Registry Entry (UAID)** | Hedera mainnet / HOL | `[PENDING SATURDAY / SUNDAY — update before Sun 16:00 submit]` via HOL Registry Broker (`scripts/register-hcs14.ts`) | Pending |
@@ -228,6 +228,20 @@ const agentApi = new HederaAgentAPI(client, context, tools);
 ```
 
 ### 5-Line x402 Buyer Quickstart (`scripts/buy-assay-snapshot.ts`)
+
+With Node 24.2+ and npm, check the live one-cent quote for free:
+
+```sh
+npx --yes 'github:cleanerzkp/assay#buyer-cli' --check
+```
+
+To buy one signed verdict, a buyer with native USDC on Hedera mainnet runs:
+
+```sh
+npx --yes 'github:cleanerzkp/assay#buyer-cli'
+```
+
+The CLI accepts only a 0.01 USDC quote, prompts for the buyer's signing key locally, and prints a `Settled:` HashScan receipt after payment. Applications can use the SDK directly:
 
 ```ts
 const x402Fetch = createHederaX402Fetch({ accountId, privateKey, network: 'mainnet' });
