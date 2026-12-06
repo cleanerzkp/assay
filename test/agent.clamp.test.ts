@@ -369,4 +369,42 @@ describe('clampDecision', () => {
     expect(result.final.action).toBe('hold');
     expect(result.clampReasons).toContain('TRADE_COOLDOWN');
   });
+
+  it('clamps $0.50 buy-HBAR trades to hold when floor-rounded raw USDC falls below $0.50 on-chain dust floor', () => {
+    const snap = makeSnapshot({
+      oracle: {
+        hbarUsd: {
+          roundId: '1000',
+          answer: '5274889',
+          updatedAt: 1_764_999_900,
+        },
+        usdcUsd: {
+          roundId: '2000',
+          answer: '100050000', // $1.0005 -> floor(50_000_000 * 1e6 / 100_050_000) = 499_750n -> ceil USD8 = 49_999_988 < 5e7
+          updatedAt: 1_764_999_000,
+        },
+        priceUsdc: '0.05272253',
+      },
+    });
+
+    const dustClamped = clampDecision(
+      makeDecision({ action: 'rebalance', sellHbar: false, amountUsd: 0.5 }),
+      snap,
+      makePortfolio(),
+      BASE_CONFIG,
+    );
+    expect(dustClamped.final.action).toBe('hold');
+    expect(dustClamped.clampReasons).toContain('INSUFFICIENT_BALANCE');
+
+    const safeTrade = clampDecision(
+      makeDecision({ action: 'rebalance', sellHbar: false, amountUsd: 0.51 }),
+      snap,
+      makePortfolio(),
+      BASE_CONFIG,
+    );
+    expect(safeTrade.final.action).toBe('rebalance');
+    const numerator = safeTrade.amountInRaw * 100_050_000n;
+    const tradeUsd8 = numerator / 1_000_000n + (numerator % 1_000_000n !== 0n ? 1n : 0n);
+    expect(tradeUsd8).toBeGreaterThanOrEqual(50_000_000n);
+  });
 });

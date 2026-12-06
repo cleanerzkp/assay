@@ -220,7 +220,10 @@ export class AssayAuditHook extends AbstractHook {
       const durationMs = Math.max(0, completedAtMs - startedAtMs);
       const outcome = classifyToolOutcome(params?.toolResult);
 
-      const latestPolicyVerdict = this.policy?.getLastVerdict() ?? null;
+      const policyGuardsMethod =
+        this.policy !== undefined &&
+        (this.policy.relevantTools.includes('*') || this.policy.relevantTools.includes(method));
+      const latestPolicyVerdict = policyGuardsMethod ? (this.policy?.getLastVerdict() ?? null) : null;
       const verdict: AssayAuditVerdictSummary | null = latestPolicyVerdict
         ? {
             snapshotId: latestPolicyVerdict.snapshot.id,

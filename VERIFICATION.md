@@ -21,7 +21,7 @@
 - `contracts/test/AssayGuard.t.sol` (`AssayGuardTest`): **42 passed, 0 failed** (35 deterministic unit/edge/audit tests + 7 fuzz tests × 1,000 runs = 7,000 fuzz executions)
 - `contracts/test/AssayGuard.invariant.t.sol` (`AssayGuardInvariantTest`): **4 invariants passed, 0 failed** (256 runs × depth 32 = 8,192 handler calls, 0 handler reverts, 0 discards)
 - Single-line mutation kill rate against `contracts/src/AssayGuard.sol`: **10 / 10 caught (100%)**
-- Off-chain TypeScript suite (`pnpm test`): **150 passed, 0 failed** (14 test files, including 12 adversarial security audit regressions)
+- Off-chain TypeScript suite (`pnpm test`): **151 passed, 0 failed** (14 test files, including 12 adversarial security audit regressions)
 
 ---
 

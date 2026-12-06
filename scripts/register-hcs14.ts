@@ -154,10 +154,12 @@ function normalizeBrokerUrl(rawUrl: string): string {
   } catch {
     throw new Error(`Invalid broker URL: "${rawUrl}"`);
   }
+  const host = parsed.hostname.toLowerCase();
   const isLocal =
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    parsed.hostname === '::1';
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host === '::1';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
     throw new Error(`Broker URL must use https:// (got "${parsed.protocol}")`);
   }
@@ -422,6 +424,7 @@ export async function submitHcs14Registration(opts: {
     method: 'POST',
     headers,
     body: JSON.stringify(validated),
+    redirect: 'error',
     signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
 

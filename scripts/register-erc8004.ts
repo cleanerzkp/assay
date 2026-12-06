@@ -140,12 +140,21 @@ function validateHttpUrl(rawUrl: string, label: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid ${label}: "${rawUrl}"`);
+    throw new Error(`Invalid ${label} URL`);
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`${label} must use https:// or http://, got "${parsed.protocol}"`);
   }
   return trimmed;
+}
+
+// Provider errors can contain credentialed request URLs, headers and request bodies.
+async function rpcRequest<T>(request: Promise<T>, failure: string): Promise<T> {
+  try {
+    return await request;
+  } catch {
+    throw new Error(failure);
+  }
 }
 
 function validateRegistryAddress(rawAddress: string): Address {
@@ -326,6 +335,7 @@ export function buildErc8004DryRunOutput(opts: {
 }): Erc8004DryRunOutput {
   const registry = validateRegistryAddress(opts.registry ?? DEFAULT_ERC8004_REGISTRY);
   const rpcUrl = validateHttpUrl(opts.rpcUrl ?? DEFAULT_HEDERA_TESTNET_RPC, 'rpcUrl');
+  const printableRpcUrl = rpcUrl === DEFAULT_HEDERA_TESTNET_RPC ? rpcUrl : '$HEDERA_TESTNET_RPC_URL';
   const agentUri = validateAgentUri(opts.agentUri);
   const calldata = buildErc8004RegisterCalldata(agentUri);
 
@@ -334,10 +344,10 @@ export function buildErc8004DryRunOutput(opts: {
     network: 'hedera:testnet',
     chainId: HEDERA_TESTNET_CHAIN_ID,
     registry,
-    rpcUrl,
+    rpcUrl: printableRpcUrl,
     agentUri,
     calldata,
-    castSendTemplate: `cast send ${registry} "register(string)" "${agentUri}" --rpc-url ${rpcUrl} --private-key "$ERC8004_PRIVATE_KEY"`,
+    castSendTemplate: `cast send ${registry} "register(string)" '${agentUri}' --rpc-url "${printableRpcUrl}" --private-key "$ERC8004_PRIVATE_KEY"`,
     ensip25: {
       erc7930Registry: HEDERA_TESTNET_ERC8004_ERC7930,
       textKeyTemplate: buildEnsip25RegistrationKey('<AGENT_ID>'),
@@ -389,14 +399,20 @@ export async function executeErc8004Registration(
     }
   }
 
-  const txHash = await walletClient.writeContract({
-    address: registry,
-    abi: ERC8004_IDENTITY_REGISTRY_ABI,
-    functionName: 'register',
-    args: [agentUri],
-  });
+  const txHash = await rpcRequest(
+    walletClient.writeContract({
+      address: registry,
+      abi: ERC8004_IDENTITY_REGISTRY_ABI,
+      functionName: 'register',
+      args: [agentUri],
+    }),
+    `Could not broadcast ERC-8004 register transaction to ${registry} on Hedera testnet`,
+  );
 
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await rpcRequest(
+    publicClient.waitForTransactionReceipt({ hash: txHash }),
+    `Could not confirm ERC-8004 registration receipt: ${txHash}`,
+  );
   if (receipt.status !== 'success') {
     throw new Error(`ERC-8004 registration transaction reverted: ${txHash}`);
   }
@@ -407,7 +423,7 @@ export async function executeErc8004Registration(
     network: 'hedera:testnet',
     chainId: HEDERA_TESTNET_CHAIN_ID,
     registry,
-    rpcUrl,
+    rpcUrl: rpcUrl === DEFAULT_HEDERA_TESTNET_RPC ? rpcUrl : '$HEDERA_TESTNET_RPC_URL',
     agentUri,
     ownerAddress: walletClient.account.address,
     txHash,

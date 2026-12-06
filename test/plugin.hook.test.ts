@@ -272,6 +272,7 @@ describe('AssayAuditHook', () => {
       method: ASSAY_CHECK_TOOL,
       toolType: TOOL_TYPE.QUERY,
       status: 'ok',
+      verdict: null,
     });
 
     const summary = (context as unknown as { assayAudit: AssayContextAuditSummary }).assayAudit;

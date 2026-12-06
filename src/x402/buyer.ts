@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { x402Client } from '@x402/core/client';
 import { wrapFetchWithPayment } from '@x402/fetch';
 import { createClientHederaSigner } from '@x402/hedera';
@@ -25,6 +26,7 @@ interface VerifiedChallengeRecord {
 }
 
 const verifiedChargesByFetch = new WeakMap<typeof fetch, VerifiedChallengeRecord>();
+const purchaseChargeContext = new AsyncLocalStorage<{ charge: VerifiedChallengeRecord | null }>();
 
 function parsePaymentRequiredAccepts(
   rawHeader: string,
@@ -52,13 +54,54 @@ function parsePaymentRequiredAccepts(
 
 function assertAllowedExternalUrl(rawUrl: string): void {
   const parsed = new URL(rawUrl);
-  const isLocal =
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    parsed.hostname === '::1';
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Refusing external x402 purchase with embedded URL credentials');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
     throw new Error(`Refusing external x402 purchase over disallowed protocol: ${parsed.protocol}`);
   }
+}
+
+async function readResponseTextCapped(response: Response, maxBodyBytes: number): Promise<string> {
+  if (maxBodyBytes <= 0) {
+    await response.body?.cancel().catch(() => undefined);
+    return '';
+  }
+
+  if (!response.body) {
+    const rawBody = await response.text();
+    return Buffer.byteLength(rawBody, 'utf8') > maxBodyBytes
+      ? Buffer.from(rawBody, 'utf8').subarray(0, maxBodyBytes).toString('utf8')
+      : rawBody;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (totalBytes < maxBodyBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      const remaining = maxBodyBytes - totalBytes;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        totalBytes += remaining;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      totalBytes += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
 }
 
 export interface BuyExternalX402InputOptions {
@@ -118,7 +161,7 @@ function decodePaymentResponseHeader(rawHeader: string | null): DecodedPaymentRe
   const asset = typeof obj.asset === 'string' ? obj.asset : null;
 
   let amountUsd: number | null = null;
-  if (typeof obj.amountUsd === 'number' && Number.isFinite(obj.amountUsd)) {
+  if (typeof obj.amountUsd === 'number' && Number.isFinite(obj.amountUsd) && obj.amountUsd > 0) {
     amountUsd = obj.amountUsd;
   } else if (typeof obj.amount === 'string') {
     const num = Number(obj.amount);
@@ -197,14 +240,25 @@ export function createHederaX402Fetch(opts: HederaX402FetchOptions): typeof fetc
           reason: `X402_SPEND_CAP_EXCEEDED: selected amount ${String(selectedRequirements.amount)} exceeds max cap ${maxAmountUsdcRaw.toString()}`,
         };
       }
-      verifiedChargesByFetch.set(wrappedFetch, {
+      const recorded: VerifiedChallengeRecord = {
         amountRaw: amt,
         asset: selectedRequirements.asset,
         payTo: typeof selectedRequirements.payTo === 'string' ? selectedRequirements.payTo : '',
-      });
+      };
+      const scoped = purchaseChargeContext.getStore();
+      if (scoped) {
+        scoped.charge = recorded;
+      } else {
+        verifiedChargesByFetch.set(wrappedFetch, recorded);
+      }
     })
     .onPaymentCreationFailure(async () => {
-      verifiedChargesByFetch.delete(wrappedFetch);
+      const scoped = purchaseChargeContext.getStore();
+      if (scoped) {
+        scoped.charge = null;
+      } else {
+        verifiedChargesByFetch.delete(wrappedFetch);
+      }
     });
 
   const guardedBaseFetch: typeof fetch = async (input, init) => {
@@ -270,30 +324,30 @@ export async function buyExternalX402Input(
   } = opts;
 
   assertAllowedExternalUrl(url);
-  verifiedChargesByFetch.delete(fetchWithPayment);
+  const chargeScope: { charge: VerifiedChallengeRecord | null } = { charge: null };
 
-  const response = await fetchWithPayment(url, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json, text/plain',
-    },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const response = await purchaseChargeContext.run(chargeScope, () =>
+    fetchWithPayment(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json, text/plain',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    }),
+  );
 
-  const verifiedCharge = verifiedChargesByFetch.get(fetchWithPayment) ?? null;
+  const verifiedCharge = chargeScope.charge ?? verifiedChargesByFetch.get(fetchWithPayment) ?? null;
   verifiedChargesByFetch.delete(fetchWithPayment);
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(
       `External x402 purchase from ${url} failed with HTTP ${response.status}`,
     );
   }
 
-  const rawBody = await response.text();
-  const untrustedBody =
-    Buffer.byteLength(rawBody, 'utf8') > maxBodyBytes
-      ? Buffer.from(rawBody, 'utf8').subarray(0, maxBodyBytes).toString('utf8')
-      : rawBody;
+  const untrustedBody = await readResponseTextCapped(response, maxBodyBytes);
 
   const paymentHeader =
     response.headers.get('PAYMENT-RESPONSE') ??

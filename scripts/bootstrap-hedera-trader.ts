@@ -10,22 +10,13 @@
 import {
   AccountId,
   Client,
-  PrivateKey,
   TokenAssociateTransaction,
   TokenId,
   TopicCreateTransaction,
 } from '@hiero-ledger/sdk';
 import { HEDERA_ADDRESSES, hashScanTopicUrl, isValidHederaAccountId } from '../src/config.js';
+import { parseHederaPrivateKey } from '../src/hcs/outbox.js';
 import type { HederaNetwork } from '../src/types.js';
-
-function parsePrivateKey(raw: string): PrivateKey {
-  const trimmed = raw.trim();
-  if (/^30[0-9a-fA-F]{60,}$/.test(trimmed)) {
-    return PrivateKey.fromStringDer(trimmed);
-  }
-  const stripped = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
-  return PrivateKey.fromStringECDSA(stripped);
-}
 
 async function main() {
   const network: HederaNetwork = process.env.HEDERA_NETWORK === 'testnet' ? 'testnet' : 'mainnet';
@@ -42,7 +33,7 @@ async function main() {
 
   const net = HEDERA_ADDRESSES[network];
   const accountId = AccountId.fromString(accountIdStr);
-  const operatorKey = parsePrivateKey(privateKeyRaw);
+  const operatorKey = parseHederaPrivateKey(privateKeyRaw);
 
   const client = Client.forName(network).setOperator(accountId, operatorKey);
 
@@ -89,6 +80,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Bootstrap failed:', err);
+  console.error('Bootstrap failed:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

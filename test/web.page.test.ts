@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { LivePageRenderOptions } from '../src/types.js';
-import { ASSAY_STYLES, buildClientScript, renderLivePage } from '../src/web/index.js';
+import {
+  ASSAY_STYLES,
+  buildAgentsClientScript,
+  buildClientScript,
+  renderAgentsPage,
+  renderLivePage,
+} from '../src/web/index.js';
 
 const BASE_OPTS: LivePageRenderOptions = {
   ensName: 'assay.demo.eth',
@@ -51,16 +57,21 @@ describe('renderLivePage', () => {
     expect(html).toContain('Shadow decisions (last 50 cycles)');
 
     // Footer machine endpoints
+    expect(html).toContain('/agents');
+    expect(html).toContain('/llms.txt');
+    expect(html).toContain('/v1/onchain');
     expect(html).toContain('/.well-known/agent-card.json');
     expect(html).toContain('/.well-known/erc8004-registration.json');
     expect(html).toContain('/v1/preview/HBAR');
     expect(html).toContain('/mcp');
 
-    // WebMCP feature-detected tool registration
+    // WebMCP feature-detected tool registration (all 5 tools matching POST /mcp)
     expect(html).toContain('document.modelContext.registerTool');
     expect(html).toContain("name: 'get_integrity'");
     expect(html).toContain("name: 'check_trade'");
     expect(html).toContain("name: 'verify_snapshot'");
+    expect(html).toContain("name: 'get_ledger'");
+    expect(html).toContain("name: 'resolve_agent_identity'");
     expect(html).toContain('readOnlyHint: true');
   });
 
@@ -163,8 +174,9 @@ describe('renderLivePage', () => {
     expect(html).toContain('createHederaX402Fetch');
     expect(html).toContain('https://assay.example.com/v1/integrity/HBAR');
 
-    // Agent permissions and trust boundaries matrix + fleet EAC scope & live actions
+    // Agent permissions and trust boundaries matrix + fleet EAC scope & live actions + contextual /agents link
     expect(html).toContain('id="permissions-matrix"');
+    expect(html).toContain('Open interactive topology &amp; MCP playground');
     expect(html).toContain('Agent permissions and scope');
     expect(html).toContain('External x402 buyers');
     expect(html).toContain('fleet-referee-last');
@@ -335,15 +347,198 @@ describe('renderLivePage', () => {
     expect(script).toContain("window.matchMedia('(max-width: 600px)').matches");
     expect(script).toContain('container._instantSeq === instantSeq');
   });
+
+  it('enforces S-tier a11y live-region discipline, replay state labels, coarse tap squares, and missing-timestamp safety', () => {
+    const html = renderLivePage(BASE_OPTS);
+    const script = buildClientScript();
+
+    // Scoped live regions: headroom rail & ENS container must not spam boot announcements; manual ENS submit announces explicitly
+    expect(html).toContain('<div class="ruler-headroom-rail">');
+    expect(html).toContain('<div id="ens-content">');
+    expect(script).toContain("announceStatus('Resolved ENSv2 identity for ' + ensResult.value.name)");
+    expect(script).toContain("var announceLabel = doneLabel || ('Copied ' + rawAria);");
+
+    // Screen-reader status labels on replay stepper steps
+    expect(script).toContain('STEP_STATE_LABELS');
+    expect(script).toContain('replay-step-sr');
+
+    // Placeholder & forced-colors focus fallback + 44px square coarse tap icon target + inline fleet copy rows
+    expect(ASSAY_STYLES).toContain('.text-input::placeholder');
+    expect(ASSAY_STYLES).toContain('outline: 2px solid transparent;');
+    expect(ASSAY_STYLES).toContain('.btn-icon-only {\n    min-width: 44px;\n    width: 44px;');
+    expect(ASSAY_STYLES).toContain('.fleet-meta-copy');
+    expect(script).toContain('fleet-node-meta fleet-meta-copy');
+
+    // Ledger fetch failure updates shadow decisions body too (no orphaned loading skeleton)
+    expect(script).toContain("var shadowBody = $('shadow-decisions-body');");
+    expect(script).toContain('if (shadowBody) shadowBody.innerHTML = unavailableRow;');
+  });
+});
+
+describe('renderAgentsPage', () => {
+  it('renders /agents with interactive topology SVG, float band meter, MCP playground, client snippets, and 5 WebMCP tools', () => {
+    const html = renderAgentsPage({
+      ...BASE_OPTS,
+      erc8004AgentId: '350',
+    });
+
+    expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+    expect(html).toContain('<title>Assay Agents, MCP &amp; On-Chain Explorer (assay.demo.eth)</title>');
+    expect(html).not.toContain('·');
+    expect(html).not.toContain('→');
+
+    // Synchronous FOUC guard before <style> + valid JS client script
+    const foucIdx = html.indexOf("localStorage.getItem('assay-theme')");
+    const styleIdx = html.indexOf('<style>');
+    expect(foucIdx).toBeGreaterThan(-1);
+    expect(styleIdx).toBeGreaterThan(foucIdx);
+    const foucMatch = /<script>(\(function\(\)\{[\s\S]*?\}\)\(\);)<\/script>/.exec(html);
+    expect(foucMatch).not.toBeNull();
+    expect(() => new Function(foucMatch![1])).not.toThrow();
+
+    const script = buildAgentsClientScript();
+    expect(() => new Function(script)).not.toThrow();
+
+    // Navigation & Hero actions
+    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/agents" aria-current="page"');
+    expect(html).toContain('href="/llms.txt"');
+    expect(html).toContain('href="/v1/onchain"');
+    expect(ASSAY_STYLES).toContain('text-decoration: none;');
+
+    // Interactive scenario bar + SVG Topology nodes + fleet strip + float axis
+    expect(html).toContain('id="topo-scenario-seg"');
+    expect(html).toContain('id="topo-flow-callout"');
+    for (const sc of ['all', 'x402', 'swap', 'revert', 'ens']) {
+      expect(html).toContain(`data-scenario="${sc}"`);
+    }
+    for (const node of ['oracles', 'pool', 'ens', 'referee', 'trader', 'guard', 'hcs']) {
+      expect(html).toContain(`data-node="${node}"`);
+    }
+    expect(html).toContain('id="topo-inspector"');
+    expect(html).toContain('id="agents-fleet-strip"');
+
+    // Float 20-80% band + axis + execution & HCS tables
+    expect(html).toContain('id="float-bar-whbar"');
+    expect(html).toContain('data-pos="min"');
+    expect(html).toContain('data-pos="max"');
+    expect(html).toContain('20% min');
+    expect(html).toContain('80% max');
+    expect(html).toContain('id="guard-executions-body"');
+    expect(html).toContain('id="hcs-messages-body"');
+
+    // Interactive MCP Playground (13 presets), Decoded/Raw view toggle, Copy cURL & AbortController
+    for (const preset of [
+      'tools_list',
+      'resources_list',
+      'prompts_list',
+      'get_integrity',
+      'check_trade',
+      'verify_snapshot',
+      'get_ledger',
+      'resolve_agent_identity',
+      'read_preview',
+      'read_ledger',
+      'read_topology',
+      'prompt_audit',
+      'prompt_provenance',
+    ]) {
+      expect(html).toContain(`data-mcp-preset="${preset}"`);
+    }
+    expect(html).toContain('id="mcp-view-decoded"');
+    expect(html).toContain('id="mcp-view-raw"');
+    expect(html).toContain('id="copy-mcp-curl-btn"');
+    expect(script).toContain('mcpController');
+    expect(html).toContain('id="mcp-cfg-segmented"');
+    expect(html).toContain('Claude Code');
+    expect(html).toContain('Cursor');
+    expect(html).toContain('Codex');
+    expect(html).toContain('Inspector');
+
+    // WebMCP 5 tools
+    expect(script).toContain("name: 'get_integrity'");
+    expect(script).toContain("name: 'check_trade'");
+    expect(script).toContain("name: 'verify_snapshot'");
+    expect(script).toContain("name: 'get_ledger'");
+    expect(script).toContain("name: 'resolve_agent_identity'");
+    expect(script).toContain('WebMCP active (5 read-only tools registered)');
+  });
+
+  it('safely escapes untrusted ENS names and base URLs on /agents', () => {
+    const html = renderAgentsPage({
+      ...BASE_OPTS,
+      ensName: 'evil"><script>alert(2)</script>.eth',
+    });
+    expect(html).not.toContain('<script>alert(2)</script>');
+    expect(html).toContain('&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;');
+  });
+
+  it('enforces SVG clip paths, clear execute() corridor, semantic float/KV classes, GPU float scaling, roving tabindex, and 390px mobile containment on /agents', () => {
+    const html = renderAgentsPage(BASE_OPTS);
+    const script = buildAgentsClientScript();
+    const agentsPageSource = readFileSync(resolve(process.cwd(), 'src/web/agents-page.ts'), 'utf8');
+
+    // Never import Agent Kit plugin or heavy runtime deps into browser modules
+    expect(agentsPageSource).not.toContain('src/plugin');
+    expect(agentsPageSource).not.toContain('@hashgraph/hedera-agent-kit');
+
+    // SVG node clip paths, dynamic clipText bounds, descriptive node aria-labels, and unobstructed execute() label
+    expect(html).toContain('id="topo-clip-col1"');
+    expect(html).toContain('id="topo-clip-col2"');
+    expect(html).toContain('id="topo-clip-col3"');
+    expect(html).toContain('aria-label="Inspect AssayGuard.sol contract node"');
+    expect(html).toContain('<text class="topo-edge-label" data-edge="trader-guard" x="658" y="119" text-anchor="middle">execute()</text>');
+    expect(script).toContain('function clipText');
+
+    // Contrast, missing CSS resolution, and GPU-composited float bar
+    expect(ASSAY_STYLES).toContain('.agents-pill[data-tone="halt"]');
+    expect(ASSAY_STYLES).toContain('.plate-head-split');
+    expect(ASSAY_STYLES).toContain('.kv-row dt,\n.kv-key');
+    expect(ASSAY_STYLES).toContain('transform: scaleX(var(--float-ratio, 0.5));');
+    expect(script).toContain("--float-ratio");
+    expect(html).not.toContain('class="book-label"');
+    expect(html).not.toContain('class="book-value');
+    expect(script).not.toContain('badge-type');
+
+    // Keyboard roving tabindex, scoped inspector focus protection, scrollable response, and preset arrow cycling
+    expect(html).toContain('id="topo-scenario-seg" class="segmented segmented-wrap" role="toolbar"');
+    expect(html).toContain('id="mcp-cfg-code" class="code-well" role="tabpanel" aria-labelledby="cfg-claude" tabindex="0"');
+    expect(html).toContain('id="mcp-response-pre" class="code-well mcp-pre-scroll" tabindex="0" role="region"');
+    expect(html).toContain('<aside id="topo-inspector" class="topo-inspector" aria-label="Selected topology node inspector">');
+    expect(script).toContain("!inspectorBox.contains(document.activeElement)");
+    expect(script).toContain("codeEl.setAttribute('aria-labelledby'");
+
+    // Touch target ergonomics, iOS zoom prevention (1rem), reduced motion tactile parity, and mobile segmented-wrap
+    expect(ASSAY_STYLES).toContain('.nav-pill:active');
+    expect(ASSAY_STYLES).toContain('.mcp-preset-btn:active');
+    expect(ASSAY_STYLES).toContain('.topo-node:active');
+    expect(ASSAY_STYLES).toContain('.segmented-wrap .segmented-thumb {\n    display: none;');
+    expect(ASSAY_STYLES).toContain('.mcp-inline-field .text-input {\n  width: auto;\n  min-width: 110px;\n  min-height: 36px;\n  height: auto;\n  padding-top: 0.35rem;\n  padding-bottom: 0.35rem;\n  font-size: 1rem;');
+
+    // Live desktop/mobile browser visual audit fixes (#55)
+    expect(ASSAY_STYLES).toContain('.btn:not(.btn-primary):hover:not(:disabled):not([data-copied="true"])');
+    expect(ASSAY_STYLES).toContain('.btn.btn-primary:hover:not(:disabled):not([data-copied="true"])');
+    expect(ASSAY_STYLES).toContain('[data-copied="true"].btn-primary');
+    expect(ASSAY_STYLES).toContain('.replay-stepper {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));');
+    expect(ASSAY_STYLES).toContain('.exec-call-cell,\n.exec-err-meta {\n  white-space: nowrap;');
+    expect(ASSAY_STYLES).toContain('.hcs-summary-cell {\n  min-width: 15rem;');
+    expect(ASSAY_STYLES).toContain('.topo-svg-scroll {\n  width: 100%;\n  overflow-x: auto;');
+    expect(ASSAY_STYLES).toContain('@media (max-width: 720px) {\n  .topo-svg {\n    min-width: 640px;\n  }\n\n  .nav-pill,\n  #theme-toggle {\n    min-height: 44px;\n    height: auto;\n  }');
+    expect(html).toContain('<div class="topo-svg-scroll" tabindex="0" role="region" aria-label="Scrollable on-chain architecture diagram">');
+    expect(script).toContain('class="mono exec-call-cell"');
+    expect(script).toContain('class="proof-card-meta mono exec-err-meta"');
+    expect(script).toContain('class="hcs-summary-cell"');
+  });
 });
 
 describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
   const stylesSource = readFileSync(resolve(process.cwd(), 'src/web/styles.ts'), 'utf8');
   const pageSource = readFileSync(resolve(process.cwd(), 'src/web/page.ts'), 'utf8');
+  const agentsPageSource = readFileSync(resolve(process.cwd(), 'src/web/agents-page.ts'), 'utf8');
   const clientSource = readFileSync(resolve(process.cwd(), 'src/web/client-script.ts'), 'utf8');
 
   it('contains ZERO hex, rgb(), rgba(), hsl(), or hsla() color literals across ALL src/web/*.ts files', () => {
-    for (const source of [stylesSource, pageSource, clientSource, ASSAY_STYLES]) {
+    for (const source of [stylesSource, pageSource, agentsPageSource, clientSource, ASSAY_STYLES]) {
       expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
       expect(source).not.toMatch(/\brgba?\s*\(/i);
       expect(source).not.toMatch(/\bhsla?\s*\(/i);
@@ -439,5 +634,55 @@ describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
     expect(ASSAY_STYLES).toContain('::selection');
     expect(ASSAY_STYLES).toContain('env(safe-area-inset-bottom)');
     expect(ASSAY_STYLES).toContain('overflow-x: clip;');
+  });
+
+  it('enforces Swiss-precision Apple/Linear visual craft: zero thick left stripes, monochrome primary actions, translucent sticky header, concentric radii, and unified inputs', () => {
+    const html = renderLivePage(BASE_OPTS);
+    const script = buildClientScript();
+
+    // Zero AI-slop thick border-left accent stripes anywhere in CSS
+    expect(ASSAY_STYLES).not.toMatch(/border-left-width:\s*[2-9]px/i);
+
+    // Concentric Apple/Linear radii scale + layered tonal elevation
+    expect(ASSAY_STYLES).toContain('--radius-plate:    16px;');
+    expect(ASSAY_STYLES).toContain('--radius-inner:    11px;');
+    expect(ASSAY_STYLES).toContain('--radius-control:  10px;');
+    expect(ASSAY_STYLES).toContain('--radius-chip:     8px;');
+    expect(ASSAY_STYLES).toContain('--radius-pill:     999px;');
+    expect(ASSAY_STYLES).toContain('border-radius: calc(var(--radius-control) - 3px);');
+    expect(ASSAY_STYLES).toContain('--shadow-plate:');
+    expect(ASSAY_STYLES).toContain('--shadow-hero:');
+
+    // Monochrome primary buttons + atmospheric verdict glow
+    expect(ASSAY_STYLES).toContain('--action-bg:     var(--stone-950);');
+    expect(ASSAY_STYLES).toContain('--action-bg:     var(--stone-50);');
+    expect(ASSAY_STYLES).toContain('background-color: var(--action-bg);');
+    expect(ASSAY_STYLES).toContain('body[data-verdict="warn"]');
+    expect(script).toContain('document.body.dataset.verdict = statusKey');
+
+    // Translucent sticky frosted header + reduced-transparency fallback + unified ENS capsule
+    expect(ASSAY_STYLES).toContain('backdrop-filter: blur(16px) saturate(160%);');
+    expect(ASSAY_STYLES).toContain('@media (prefers-reduced-transparency: reduce)');
+    expect(ASSAY_STYLES).toContain('.ens-resolver-bar:focus-within');
+
+    // Split ruler gap readout (kills wide monospace space before bps) + single-line Signed time
+    expect(html).toContain('id="ruler-primary-gap-num"');
+    expect(html).toContain('class="ruler-gap-unit"');
+    expect(html).toContain('class="ruler-track-inner"');
+    expect(script).toContain('function fmtShortTime');
+    expect(script).toContain("elTs.setAttribute('title', fmtTime(snap.ts))");
+
+    // Unified simulator amount + inline unit shell + hardware dark code well
+    expect(html).toContain('class="sim-input-shell"');
+    expect(ASSAY_STYLES).toContain('.sim-input-shell');
+    expect(ASSAY_STYLES).toContain('--code-bg:       var(--stone-950);');
+    expect(ASSAY_STYLES).toContain('--code-bg:       var(--stone-975);');
+
+    // Final visual polish guards: baseline-aligned bps, no duplicate OK echo, nowrap age/num, exact intrinsic sizes
+    expect(ASSAY_STYLES).toContain('padding-bottom: 0.16em;');
+    expect(ASSAY_STYLES).toContain('.data-table td.age-cell,\n.data-table td.num {\n  white-space: nowrap;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 260px;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 580px;');
+    expect(script).toContain("if (reasonCode === wordText) {\n        reason.setAttribute('hidden', '');");
   });
 });

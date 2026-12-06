@@ -167,6 +167,12 @@ export function buildClientScript(): string {
     return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
   }
 
+  function fmtShortTime(sec) {
+    if (!sec) return 'N/A';
+    var d = new Date(Number(sec) * 1000);
+    return d.toISOString().slice(11, 19) + ' UTC';
+  }
+
   function fmtAge(sec) {
     if (!sec) return '';
     var delta = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec));
@@ -446,7 +452,8 @@ export function buildClientScript(): string {
       btn.dataset.copied = 'true';
       var lbl = btn.querySelector('.btn-label');
       if (lbl && doneLabel) lbl.textContent = doneLabel;
-      var announceLabel = doneLabel || btn.getAttribute('aria-label') || 'Copied to clipboard';
+      var rawAria = (btn.getAttribute('aria-label') || 'value').replace(/^Copy\\s+/i, '');
+      var announceLabel = doneLabel || ('Copied ' + rawAria);
       announceStatus(announceLabel);
       if (btn._copyTimer) clearTimeout(btn._copyTimer);
       btn._copyTimer = setTimeout(function () {
@@ -653,7 +660,7 @@ export function buildClientScript(): string {
         '<div class="fleet-node">' +
           '<div class="fleet-node-name mono" title="' + esc(ref.name) + '">' + esc(ref.name) + '</div>' +
           '<div class="fleet-node-role">Price referee - EIP-712 signer and x402 seller</div>' +
-          '<div class="fleet-node-meta">Signer: ' +
+          '<div class="fleet-node-meta fleet-meta-copy"><span class="fleet-meta-label">Signer:</span>' +
             (ref.ethAddress ? renderMonoCopyRow(shortHex(ref.ethAddress, 10, 6), ref.ethAddress, 'Copy referee subname signer', '') : '<span class="mono">Unregistered</span>') +
           '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(ref.status || 'Not set') + '</span></div>' +
@@ -666,7 +673,7 @@ export function buildClientScript(): string {
         '<div class="fleet-node">' +
           '<div class="fleet-node-name mono" title="' + esc(trd.name) + '">' + esc(trd.name) + '</div>' +
           '<div class="fleet-node-role">Treasury operator - Guarded SaucerSwap trader</div>' +
-          '<div class="fleet-node-meta">Hedera EVM: ' +
+          '<div class="fleet-node-meta fleet-meta-copy"><span class="fleet-meta-label">Hedera EVM:</span>' +
             (trd.hederaAddress ? renderMonoCopyRow(shortHex(trd.hederaAddress, 10, 6), trd.hederaAddress, 'Copy trader subname EVM address', '') : '<span class="mono">Unregistered</span>') +
           '</div>' +
           '<div class="fleet-node-meta">Status: <span class="mono">' + esc(trd.status || 'Not set') + '</span></div>' +
@@ -700,9 +707,11 @@ export function buildClientScript(): string {
       var revEv = events.find(function (ev) { return ev && ev.type === 'rev'; });
       if (revEv) {
         var amt = revEv.payload && revEv.payload.amountUsd != null ? fmtUsd(revEv.payload.amountUsd) : '$0.01';
-        refLast.textContent = 'Sold verdict (' + amt + ', ' + fmtAge(revEv.ts) + ')';
+        var revAge = fmtAge(revEv.ts);
+        refLast.textContent = 'Sold verdict (' + amt + (revAge ? (', ' + revAge) : '') + ')';
       } else if (state.snapshot) {
-        refLast.textContent = 'Signed ' + String(state.snapshot.id) + ' (' + String(state.snapshot.status || 'ok').toUpperCase() + ', ' + fmtAge(state.snapshot.ts) + ')';
+        var snapAge = fmtAge(state.snapshot.ts);
+        refLast.textContent = 'Signed ' + String(state.snapshot.id) + ' (' + String(state.snapshot.status || 'ok').toUpperCase() + (snapAge ? (', ' + snapAge) : '') + ')';
       } else {
         refLast.textContent = 'Awaiting snapshot';
       }
@@ -713,11 +722,13 @@ export function buildClientScript(): string {
       if (latestDec) {
         var act = String(latestDec.finalAction || latestDec.proposedAction || 'hold').toUpperCase();
         var why = (latestDec.clampReasons && latestDec.clampReasons[0]) || latestDec.snapshotReason || 'OK';
-        trdLast.textContent = act + ' (' + String(why) + ', ' + fmtAge(latestDec.ts) + ')';
+        var decAge = fmtAge(latestDec.ts);
+        trdLast.textContent = act + ' (' + String(why) + (decAge ? (', ' + decAge) : '') + ')';
       } else {
         var trdEv = events.find(function (ev) { return ev && (ev.type === 'decision' || ev.type === 'beat'); });
         if (trdEv) {
-          trdLast.textContent = String(trdEv.type).toUpperCase() + ' (' + fmtAge(trdEv.ts) + ')';
+          var trdEvAge = fmtAge(trdEv.ts);
+          trdLast.textContent = String(trdEv.type).toUpperCase() + (trdEvAge ? (' (' + trdEvAge + ')') : '');
         } else {
           trdLast.textContent = 'Idle (shadow loop)';
         }
@@ -757,8 +768,16 @@ export function buildClientScript(): string {
     var gateGuard = $('gate-guard');
 
     if (seal) seal.dataset.status = statusKey;
+    if (document.body) document.body.dataset.verdict = statusKey;
     if (word) word.textContent = wordText;
-    if (reason) reason.textContent = reasonCode;
+    if (reason) {
+      reason.textContent = reasonCode;
+      if (reasonCode === wordText) {
+        reason.setAttribute('hidden', '');
+      } else {
+        reason.removeAttribute('hidden');
+      }
+    }
     if (summary) summary.textContent = summaryText;
     if (previewTag) {
       if (opts.isPreview) {
@@ -818,7 +837,13 @@ export function buildClientScript(): string {
     }
 
     var primaryGapEl = $('ruler-primary-gap');
-    renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
+    var primaryGapNumEl = $('ruler-primary-gap-num');
+    if (primaryGapNumEl) {
+      renderRollingNumber(primaryGapNumEl, String(gapPrimary));
+      if (primaryGapEl) primaryGapEl.setAttribute('aria-label', gapPrimary + ' bps');
+    } else {
+      renderRollingNumber(primaryGapEl, gapPrimary + ' bps');
+    }
 
     var pctPrimary = Math.max(0, Math.min(100, (gapPrimary / 300) * 100));
 
@@ -920,7 +945,11 @@ export function buildClientScript(): string {
 
     renderRollingNumber(clPrice, fmtPrice(snap.oracle && snap.oracle.priceUsdc));
     if (clMeta && snap.oracle && snap.oracle.hbarUsd) {
-      clMeta.textContent = 'HBAR/USD updated ' + fmtAge(snap.oracle.hbarUsd.updatedAt) + ', USDC/USD ' + fmtAge(snap.oracle.usdcUsd && snap.oracle.usdcUsd.updatedAt);
+      var hbarAge = fmtAge(snap.oracle.hbarUsd.updatedAt);
+      var usdcAge = fmtAge(snap.oracle.usdcUsd && snap.oracle.usdcUsd.updatedAt);
+      clMeta.textContent =
+        'HBAR/USD ' + (hbarAge ? ('updated ' + hbarAge) : 'timestamp pending') +
+        ', USDC/USD ' + (usdcAge || 'timestamp pending');
     }
 
     renderRollingNumber(poolPrice, fmtPrice(snap.pool && snap.pool.twap));
@@ -961,7 +990,10 @@ export function buildClientScript(): string {
     if (elBlock) elBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
     if (bannerBlock) bannerBlock.textContent = snap.pool ? String(snap.pool.block) : 'N/A';
     if (elWindow) elWindow.textContent = snap.pool ? (snap.pool.windowSec + 's TWAP') : '1800s TWAP';
-    if (elTs) elTs.textContent = fmtTime(snap.ts);
+    if (elTs) {
+      elTs.textContent = fmtShortTime(snap.ts);
+      elTs.setAttribute('title', fmtTime(snap.ts));
+    }
 
     renderProofPanel(snap);
   }
@@ -1024,16 +1056,25 @@ export function buildClientScript(): string {
       '</dl>';
   }
 
+  var STEP_STATE_LABELS = {
+    pending: 'Pending',
+    running: 'In progress',
+    pass: 'Passed',
+    fail: 'Failed',
+  };
+
   /* 4-Step Live Verification Stepper Builder & In-Place Cascade Morpher */
   function buildReplayStepperHtml(steps, cascade) {
     return (
       '<div class="replay-stepper" role="list" aria-label="Historical replay verification steps" data-cascade="' + (cascade ? 'true' : 'false') + '">' +
         steps.map(function (st, idx) {
+          var srLabel = STEP_STATE_LABELS[st.state] || st.state;
           return (
             '<div class="replay-step" role="listitem" data-step-index="' + idx + '" data-state="' + esc(st.state) + '" style="--step-i: ' + idx + ';">' +
               '<div class="replay-step-head">' +
                 STEP_ICON_PAIR_HTML +
                 '<span class="replay-step-title">' + esc(st.title) + '</span>' +
+                '<span class="sr-only replay-step-sr"> (' + esc(srLabel) + ')</span>' +
               '</div>' +
               '<span class="replay-step-meta mono" title="' + esc(st.meta) + '">' + esc(st.meta) + '</span>' +
             '</div>'
@@ -1053,6 +1094,10 @@ export function buildClientScript(): string {
       stepper.dataset.cascade = cascade ? 'true' : 'false';
       for (var i = 0; i < steps.length; i++) {
         nodes[i].dataset.state = steps[i].state;
+        var srEl = nodes[i].querySelector('.replay-step-sr');
+        if (srEl) {
+          srEl.textContent = ' (' + (STEP_STATE_LABELS[steps[i].state] || steps[i].state) + ')';
+        }
         var metaEl = nodes[i].querySelector('.replay-step-meta');
         if (metaEl) {
           metaEl.textContent = steps[i].meta;
@@ -1749,10 +1794,13 @@ export function buildClientScript(): string {
     if (ensResult.status === 'fulfilled') {
       state.ens = ensResult.value;
       renderEns(ensResult.value);
+      if (force) {
+        announceStatus('Resolved ENSv2 identity for ' + ensResult.value.name);
+      }
     } else if (ensResult.reason && ensResult.reason.name !== 'AbortError') {
       var ensContainer = $('ens-content');
       if (ensContainer) {
-        ensContainer.innerHTML = '<div class="notice notice-halt">ENS resolution error: ' + esc(ensResult.reason.message) + '</div>';
+        ensContainer.innerHTML = '<div class="notice notice-halt">ENS resolution unavailable (' + esc(ensResult.reason.message) + '). Check the ENS name or retry.</div>';
       }
     }
 
@@ -1771,6 +1819,7 @@ export function buildClientScript(): string {
       await runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100);
     } else if (snapResult.reason && snapResult.reason.name !== 'AbortError') {
       state.lastGaugeKey = '';
+      if (document.body) document.body.dataset.verdict = 'warn';
       var seal = $('verdict-seal');
       var word = $('verdict-word');
       var summary = $('verdict-summary');
@@ -1784,7 +1833,19 @@ export function buildClientScript(): string {
       renderLedger(ledgerResult.value);
     } else if (ledgerResult.reason && ledgerResult.reason.name !== 'AbortError') {
       var evBody = $('hcs-events-body');
-      if (evBody) evBody.innerHTML = '<tr><td colspan="5" class="plate-note">Ledger endpoint unavailable.</td></tr>';
+      var shadowBody = $('shadow-decisions-body');
+      var unavailableRow =
+        '<tr><td colspan="5">' +
+          '<div class="empty-state-box">' +
+            '<span class="empty-state-dot" aria-hidden="true"></span>' +
+            '<div>' +
+              '<span class="empty-state-title">Ledger endpoint unavailable</span>' +
+              '<span class="empty-state-sub">' + esc(ledgerResult.reason.message || 'Retry with the telemetry refresh control.') + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</td></tr>';
+      if (evBody) evBody.innerHTML = unavailableRow;
+      if (shadowBody) shadowBody.innerHTML = unavailableRow;
     }
   }
 
@@ -1987,8 +2048,39 @@ export function buildClientScript(): string {
           },
         });
 
+        document.modelContext.registerTool({
+          name: 'get_ledger',
+          description: 'Returns Assay public clearinghouse books (x402 revenue, costs, net USD, runway days), recent HCS events, and shadow decisions.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              limit: { type: 'number', default: 10 },
+            },
+          },
+          annotations: { readOnlyHint: true },
+          execute: async function () {
+            return await fetchJson('/v1/ledger');
+          },
+        });
+
+        document.modelContext.registerTool({
+          name: 'resolve_agent_identity',
+          description: 'Resolves an ENSv2 Assay identity on Ethereum Sepolia including referee.* and trader.* fleet subnames and endpoints.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              ensName: { type: 'string', description: 'ENSv2 name to resolve.' },
+            },
+          },
+          annotations: { readOnlyHint: true },
+          execute: async function (args) {
+            var target = (args && args.ensName) || state.ensName || 'assay.eth';
+            return await fetchJson('/v1/ens/resolve?name=' + encodeURIComponent(target));
+          },
+        });
+
         if (pill) pill.dataset.active = 'true';
-        if (label) label.textContent = 'WebMCP active (3 read-only tools registered)';
+        if (label) label.textContent = 'WebMCP active (5 read-only tools registered)';
       } catch (_err) {
         if (label) label.textContent = 'WebMCP registration skipped';
       }

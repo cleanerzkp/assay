@@ -197,7 +197,16 @@ describe('Saturday Deliverable 2 scripts', () => {
       expect(dryRun.chainId).toBe(296);
       expect(dryRun.registry).toBe(DEFAULT_ERC8004_REGISTRY);
       expect(dryRun.castSendTemplate).toContain('--private-key "$ERC8004_PRIVATE_KEY"');
+      expect(dryRun.castSendTemplate).toContain(`'${DEFAULT_ERC8004_AGENT_URI}'`);
       expect(dryRun.ensip25.textKeyTemplate).toContain('agent-registration[');
+
+      const secretRpcDryRun = buildErc8004DryRunOutput({
+        agentUri: DEFAULT_ERC8004_AGENT_URI,
+        rpcUrl: 'https://user:secret@rpc.example/v2/my_secret_key',
+      });
+      expect(secretRpcDryRun.rpcUrl).toBe('$HEDERA_TESTNET_RPC_URL');
+      expect(secretRpcDryRun.castSendTemplate).not.toContain('my_secret_key');
+      expect(secretRpcDryRun.castSendTemplate).toContain('--rpc-url "$HEDERA_TESTNET_RPC_URL"');
     });
 
     it('executes live flow cleanly via injected viem clients and extracts agentId', async () => {
@@ -322,6 +331,7 @@ describe('Saturday Deliverable 2 scripts', () => {
       expect(payload.metadata.guardAddress).toBe('0x1111111111111111111111111111111111111111');
 
       const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        expect(init?.redirect).toBe('error');
         const headers = init?.headers as Record<string, string>;
         expect(headers['x-api-key']).toBe('test-hol-key');
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -350,6 +360,9 @@ describe('Saturday Deliverable 2 scripts', () => {
           fetchFn: unauthFetch as unknown as typeof fetch,
         }),
       ).rejects.toThrow(/HOL_API_KEY/);
+      expect(parseRegisterHcs14Args(['--broker-url', 'http://[::1]:3000/register']).brokerUrl).toBe(
+        'http://[::1]:3000/register',
+      );
     });
   });
 

@@ -302,7 +302,7 @@ describe('SQLite store and HCS outbox', () => {
     });
 
     // Bought input cost ($0.01)
-    store.enqueueHcs('cost', {
+    const costOutboxId = store.enqueueHcs('cost', {
       ts: 1_700_000_050,
       payee: 'partner-agent',
       amountUsd: 0.01,
@@ -356,5 +356,14 @@ describe('SQLite store and HCS outbox', () => {
     expect(store.getRolling24hTradeUsd(baseTs + 86_399)).toBe(18);
     // At exact 24h boundary: baseTs has aged out; remaining = $8 + $7 = $15
     expect(store.getRolling24hTradeUsd(baseTs + 86_400)).toBe(15);
+
+    // Strict FIFO prefix: if a non-head row is in backoff, later rows must not overtake it
+    const headReadyId = store.enqueueHcs('rev', { ts: baseTs + 100 });
+    const midBackoffId = store.enqueueHcs('rev', { ts: baseTs + 101 });
+    const tailReadyId = store.enqueueHcs('rev', { ts: baseTs + 102 });
+    store.markHcsFailed(midBackoffId, baseTs + 101);
+    const pendingPrefix = store.getPendingHcs(10, baseTs + 102);
+    expect(pendingPrefix.map((r) => r.id)).toEqual([costOutboxId, headReadyId]);
+    expect(pendingPrefix.some((r) => r.id === tailReadyId)).toBe(false);
   });
 });

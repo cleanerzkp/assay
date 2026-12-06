@@ -338,6 +338,125 @@ export interface IAssayStore {
   close(): void;
 }
 
+export interface OnChainTokenBalance {
+  tokenId: string;
+  symbol: string;
+  decimals: number;
+  raw: string;
+  human: number;
+}
+
+export interface OnChainContractExecution {
+  hash: string;
+  timestamp: string;
+  result: string;
+  gasUsed: number | null;
+  from: string | null;
+  selector: string | null;
+  methodName: string | null;
+  errorMessage: string | null;
+  decodedError: string | null;
+  hashScanUrl: string;
+}
+
+export interface OnChainHcsMessage {
+  sequenceNumber: number;
+  consensusTimestamp: string;
+  ts: number | null;
+  type: HcsMessageType | 'unknown';
+  summary: string;
+  hashScanUrl: string;
+}
+
+export interface OnChainProofLinks {
+  mainnetGuardEntityId: string;
+  mainnetGuardAddress: Address;
+  mainnetGuardHashScanUrl: string;
+  mainnetGuardSourcifyUrl: string;
+  testnetGuardEntityId: string;
+  testnetGuardHashScanUrl: string;
+  testnetAllowedSwapTx: string;
+  testnetAllowedSwapUrl: string;
+  testnetRevertTx: string;
+  testnetRevertUrl: string;
+  testnetErc8004AgentId: string;
+  testnetErc8004Tx: string;
+  testnetErc8004Url: string;
+}
+
+export interface OnChainOverview {
+  network: HederaNetwork;
+  chainId: 295 | 296;
+  fetchedAt: number;
+  degraded: boolean;
+  mirrorNodeBaseUrl: string;
+  hashScanBaseUrl: string;
+  guard: {
+    configured: boolean;
+    address: Address | null;
+    entityId: string | null;
+    hashScanUrl: string | null;
+    sourcifyUrl: string | null;
+    verificationStatus: 'exact_match' | 'unverified';
+    limits: {
+      maxTradeUsd: number;
+      maxDailyUsd: number;
+      maxGapBps: number;
+      floorBps: number;
+    };
+    balances: {
+      whbarRaw: string;
+      whbarHuman: number;
+      usdcRaw: string;
+      usdcHuman: number;
+      totalUsdEstimate: number | null;
+      whbarSharePct: number | null;
+      targetBandPct: [number, number];
+    };
+    recentExecutions: OnChainContractExecution[];
+  };
+  trader: {
+    configured: boolean;
+    accountId: string | null;
+    evmAddress: Address | null;
+    hashScanUrl: string | null;
+    hbarTinybars: string | null;
+    hbarHuman: number | null;
+    usdcRaw: string | null;
+    usdcHuman: number | null;
+    whbarRaw: string | null;
+    whbarHuman: number | null;
+  };
+  hcs: {
+    configured: boolean;
+    topicId: string | null;
+    hashScanUrl: string | null;
+    latestSequence: number | null;
+    recentMessages: OnChainHcsMessage[];
+  };
+  protocol: {
+    poolEntityId: string | null;
+    poolEvm: Address | null;
+    swapRouterEntityId: string;
+    swapRouterEvm: Address;
+    whbarEntityId: string;
+    usdcEntityId: string;
+    chainlinkHbarUsd: Address;
+    chainlinkUsdcUsd: Address;
+    supraPushOracle: Address | null;
+    htsSystemContract: Address;
+  };
+  identity: {
+    ensName: string;
+    universalResolver: Address;
+    refereeSigner: Address | null;
+    erc8004Registry: Address;
+    erc8004AgentId: string | null;
+  };
+  verifiedProofs: OnChainProofLinks;
+  errors: string[];
+}
+
 /** Shared seam interface for Live Page rendering */
 export interface LivePageRenderOptions {
   ensName: string;
@@ -347,6 +466,7 @@ export interface LivePageRenderOptions {
   guardAddress: string | null;
   refereeAddress: Address | null;
   traderAccountId: string | null;
+  erc8004AgentId?: string | null;
   initialSnapshotId?: string;
 }
 

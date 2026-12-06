@@ -13,6 +13,8 @@ import {
   Client,
   ContractExecuteTransaction,
   ContractId,
+  ReceiptStatusError,
+  type TransactionRecord,
 } from '@hiero-ledger/sdk';
 import { hashScanTxUrl, isValidHederaAccountId } from '../config.js';
 import { parseHederaPrivateKey } from '../hcs/outbox.js';
@@ -326,7 +328,21 @@ export function createHederaGuardSubmitter(config: HederaGuardSubmitterConfig): 
       const txResponse = await tx.execute(client);
       txId = txResponse.transactionId.toString();
 
-      const record = await txResponse.getRecord(client);
+      let record: TransactionRecord;
+      try {
+        record = await txResponse.getRecord(client);
+      } catch (recordErr) {
+        if (recordErr instanceof ReceiptStatusError) {
+          // Consensus reverted (e.g. state shifted after dry-run): fetch the record without
+          // receipt/record status validation so contractFunctionResult bytes can be decoded.
+          record = await txResponse
+            .getRecordQuery(client)
+            .setValidateReceiptStatus(false)
+            .execute(client);
+        } else {
+          throw recordErr;
+        }
+      }
       const statusText = record.receipt.status.toString();
       const resultBytes = record.contractFunctionResult?.bytes;
       const resultHex = resultBytes && resultBytes.length > 0 ? bytesToHex(resultBytes) : undefined;

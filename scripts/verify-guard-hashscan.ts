@@ -285,10 +285,12 @@ function normalizeSourcifyBaseUrl(rawUrl: string): string {
   } catch {
     throw new Error(`Invalid Sourcify server URL: "${rawUrl}"`);
   }
+  const host = parsed.hostname.toLowerCase();
   const isLocal =
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    parsed.hostname === '::1';
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host === '::1';
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
     throw new Error(`Sourcify server URL must use https:// (got "${parsed.protocol}")`);
   }
