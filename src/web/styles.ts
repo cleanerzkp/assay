@@ -2460,7 +2460,7 @@ input {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  min-height: 5.25rem;
+  min-height: 5.3125rem;
   gap: 0.5rem 0.75rem;
   padding: 0.85rem 1.05rem;
   margin-bottom: 0.95rem;
@@ -3942,6 +3942,28 @@ input {
 }
 
 @media (max-width: 560px) {
+  .decision-stamp-reason {
+    flex-basis: 100%;
+    min-block-size: 2lh;
+  }
+
+  #sim-result td {
+    padding-inline: 0.4rem;
+  }
+
+  #sim-result td.num {
+    /* Fit a quoted amount and unit without resizing the neighboring metric labels. */
+    min-width: 20ch;
+  }
+
+  #sim-result td:first-child {
+    overflow-wrap: anywhere;
+  }
+
+  #sim-in-human {
+    display: block;
+  }
+
   .verdict-seal {
     /* Narrower columns wrap the preview badges, verdict summary and gate labels. */
     min-height: max(16.625rem, calc(41rem - 90vw));
