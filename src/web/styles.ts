@@ -749,6 +749,18 @@ input {
   box-shadow: var(--shadow-btn-secondary);
 }
 
+#theme-toggle-label {
+  display: inline-grid;
+}
+
+#theme-toggle-label::after {
+  /* Match the longer theme label before JavaScript restores the current theme. */
+  content: "Daylight mode";
+  block-size: 0;
+  visibility: hidden;
+  overflow: hidden;
+}
+
 .btn-compact {
   position: relative;
   height: 32px;
@@ -1036,6 +1048,11 @@ input {
   flex-direction: column;
   gap: 0.15rem;
   font-size: 0.875rem;
+}
+
+#banner-replay-block {
+  display: inline-block;
+  min-inline-size: 9ch;
 }
 
 .replay-banner-sub {
@@ -3925,8 +3942,17 @@ input {
 }
 
 @media (max-width: 560px) {
+  .verdict-seal {
+    /* Narrower columns wrap the preview badges, verdict summary and gate labels. */
+    min-height: max(16.625rem, calc(41rem - 90vw));
+  }
+
   .header-inner {
     gap: 0.5rem 0.5rem;
+  }
+
+  .header-nav .nav-pill {
+    padding-inline: 0.45rem;
   }
 
   .brand-mark {
