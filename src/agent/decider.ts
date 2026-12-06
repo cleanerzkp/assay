@@ -27,6 +27,7 @@ export interface DecideTradeConfig
     | 'guardMaxGapBps'
   > {
   staleFeedMaxAgeSec?: number;
+  thirdStaleMaxAgeSec?: number;
 }
 
 export interface DecisionGeneratorRequest {
@@ -63,6 +64,7 @@ export const AGENT_DECIDER_INSTRUCTIONS = [
   'Decision policy:',
   '- Propose "hold" (amountUsd: 0) whenever snapshot.status !== "ok", whenever runwayDays < 7, or when oracle/pool/third-source gaps are elevated or uncertain.',
   '- Chainlink HBAR/USD and USDC/USD feeds on Hedera mainnet use a 24-hour heartbeat (freshness limit: 90,000s / 25h; pegged USDC/USD routinely sits 12–24h old and is completely FRESH whenever snapshot.status === "ok"). Never hold solely because an oracle age is under 90,000s.',
+  '- Supra third-source ages under 3,600s and cross-source gaps below warn_gap_bps (100 bps) are normal and safe whenever snapshot.status === "ok"; do not hold solely because gaps are under warn_gap_bps or Supra age is under 3,600s.',
   '- Only propose "rebalance" or "reduce" when snapshot.status === "ok" and runwayDays >= 7.',
   '- Maintain HBAR allocation inside the 20% to 80% band of total WHBAR + USDC value; when snapshot.status === "ok", runwayDays >= 7, gap_oracle_pool_bps < warn_gap_bps, and hbar_share_pct differs from 50% by at least 1.5 percentage points, propose a small conservative rebalance ($1–$2, at least the $0.50 on-chain dust floor) back toward 50%.',
   '- Keep amountUsd within maxTradeUsd and remainingDailyUsd, and prefer small conservative sizes.',
@@ -120,7 +122,7 @@ export function buildDecisionPrompt(params: {
     AssayConfig,
     'maxTradeUsd' | 'maxDailyUsd' | 'warnGapBps' | 'haltGapBps' | 'guardMaxGapBps'
   > &
-    Partial<Pick<AssayConfig, 'staleFeedMaxAgeSec'>>;
+    Partial<Pick<AssayConfig, 'staleFeedMaxAgeSec' | 'thirdStaleMaxAgeSec'>>;
   nowSec?: number;
 }): string {
   const { snapshot, portfolio, boughtInputs = [], config } = params;
@@ -142,6 +144,7 @@ export function buildDecisionPrompt(params: {
   const hbarSharePct = totalValueUsd > 0 ? (hbarValueUsd / totalValueUsd) * 100 : 0;
 
   const maxAgeSec = config.staleFeedMaxAgeSec ?? 90_000;
+  const thirdMaxAgeSec = config.thirdStaleMaxAgeSec ?? 3_600;
   const hbarAgeSec = Math.max(0, nowSec - snapshot.oracle.hbarUsd.updatedAt);
   const usdcAgeSec = Math.max(0, nowSec - snapshot.oracle.usdcUsd.updatedAt);
   const thirdAgeSec = snapshot.third ? Math.max(0, nowSec - snapshot.third.time) : null;
@@ -170,7 +173,7 @@ export function buildDecisionPrompt(params: {
     `  gap_oracle_pool_bps: ${snapshot.gapBps.oraclePool}`,
     `  gap_oracle_third_bps: ${snapshot.gapBps.oracleThird ?? 'n/a'}`,
     `  gap_pool_third_bps: ${snapshot.gapBps.poolThird ?? 'n/a'}`,
-    `  third_source: ${snapshot.third ? `${snapshot.third.source} price=${snapshot.third.price} age_sec=${thirdAgeSec}` : 'none'}`,
+    `  third_source: ${snapshot.third ? `${snapshot.third.source} price=${snapshot.third.price} age_sec=${thirdAgeSec} (freshness limit: ${thirdMaxAgeSec}s; ${thirdAgeSec !== null && thirdAgeSec <= thirdMaxAgeSec ? 'FRESH' : 'STALE'})` : 'none'}`,
     '</snapshot_state>',
     '',
     '<portfolio_state>',

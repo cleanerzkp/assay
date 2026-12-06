@@ -48,14 +48,14 @@ Autonomous DeFi agents fail when an oracle turns stale, pins at an aggregator ci
    The live instrument resolves its Referee signer, Trader account, endpoints, ENSIP-25/31 metadata, and delegated `agent-status` fleet subnames starting from a Sepolia ENSv2 name alone. An interactive `/agents` explorer (`GET /v1/onchain`, `GET /llms.txt`) renders live Mirror Node topology (`GapTooWide Revert` scenario, `AssayGuard` float band, decoded contract calls & HCS messages) plus a live `POST /mcp` playground exposing `5` read-only tools, `3` `assay://` resources, and `2` prompts (mirrored via `5` WebMCP tools). Any Hedera Agent Kit v4 agent can enforce Assay pre-swap via `AssayPriceIntegrityPolicy`, `AssayAuditHook`, and `AssayCheckTool`.
 
 ### Live Proofs & Metrics
-- **Live Instrument & ENSv2 Demo:** `https://assay.assayhbar.com` (ENSv2 root: `[FILL SUNDAY: assay.<name>.eth]`)
+- **Live Instrument & ENSv2 Demo:** `https://assay.assayhbar.com` (ENSv2 root: **`assayhbar.eth`**, subtree `referee.assayhbar.eth` + `trader.assayhbar.eth`, reveal tx `0x0166b964820c940035003d7622aa285718be4c39422c486d86b9e5782fe905fd`, `grantSetterRoles` EAC live)
 - **Mainnet `AssayGuard.sol` (`exact_match`):** `0.0.10978610` / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` (funded `400 WHBAR + 18 USDC`)
 - **Mainnet Trader (`0.0.10976821`) & HCS Ledger (`0.0.10976874`):** `https://hashscan.io/mainnet/topic/0.0.10976874`
 - **Mainnet Allowed Swap Tx:** `[FILL SUNDAY: https://hashscan.io/mainnet/transaction/...]`
 - **Testnet `AssayGuard` (`0.0.11747803`) Allowed Swap & `GapTooWide(295)` Revert:** `0xe0533314...` / `0xf65939ff...` on HashScan testnet
 - **x402 Revenue & External Counterparty Proof:** `[FILL SUNDAY: X external payments ($Y USDC), external tx URL]` | Bought external input cost tx: `[FILL SUNDAY: tx URL]`
 - **Identity:** ERC-8004 Agent `#350` (Hedera testnet) | HCS-14 UAID: `[FILL SUNDAY]`
-- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `169 / 169` Vitest tests across `15` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
+- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `170 / 170` Vitest tests across `15` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
 ```
 
 ---

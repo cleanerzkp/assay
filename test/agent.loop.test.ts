@@ -494,13 +494,20 @@ describe('agent decider & guard ABI safety', () => {
             updatedAt: nowSec - 58_000,
           },
         },
+        third: {
+          source: 'supra',
+          price: '0.05270000',
+          time: nowSec - 2_225,
+        },
       },
       portfolio: makePortfolio(),
       config,
       nowSec,
     });
     expect(freshPrompt).toContain('oracle_usdc_usd_age_sec: 58000 (freshness limit: 90000s / 25h; FRESH');
+    expect(freshPrompt).toContain('third_source: supra price=0.05270000 age_sec=2225 (freshness limit: 3600s; FRESH)');
     expect(AGENT_DECIDER_INSTRUCTIONS).toContain('90,000s / 25h');
+    expect(AGENT_DECIDER_INSTRUCTIONS).toContain('3,600s');
     expect(AGENT_DECIDER_INSTRUCTIONS).toContain('at least 1.5 percentage points');
 
     const stalePrompt = buildDecisionPrompt({
@@ -513,12 +520,18 @@ describe('agent decider & guard ABI safety', () => {
             updatedAt: nowSec - 95_000,
           },
         },
+        third: {
+          source: 'supra',
+          price: '0.05270000',
+          time: nowSec - 4_000,
+        },
       },
       portfolio: makePortfolio(),
       config,
       nowSec,
     });
     expect(stalePrompt).toContain('oracle_usdc_usd_age_sec: 95000 (freshness limit: 90000s / 25h; STALE');
+    expect(stalePrompt).toContain('third_source: supra price=0.05270000 age_sec=4000 (freshness limit: 3600s; STALE)');
   });
 });
 
