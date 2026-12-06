@@ -49,13 +49,13 @@ Autonomous DeFi agents fail when an oracle turns stale, pins at an aggregator ci
 
 ### Live Proofs & Metrics
 - **Live Instrument & ENSv2 Demo:** `https://assay.assayhbar.com` (ENSv2 root: **`assayhbar.eth`**, subtree `referee.assayhbar.eth` + `trader.assayhbar.eth`, reveal tx `0x0166b964820c940035003d7622aa285718be4c39422c486d86b9e5782fe905fd`, `grantSetterRoles` EAC live)
-- **Mainnet `AssayGuard.sol` (`exact_match`):** `0.0.10978610` / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` (funded `400 WHBAR + 18 USDC`)
+- **Mainnet `AssayGuard.sol` (`exact_match`):** `0.0.10978610` / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` (funded `400 WHBAR + 18 USDC`; now `370.27 WHBAR + 19.50 USDC` after live swap)
 - **Mainnet Trader (`0.0.10976821`) & HCS Ledger (`0.0.10976874`):** `https://hashscan.io/mainnet/topic/0.0.10976874`
-- **Mainnet Allowed Swap Tx:** `[FILL SUNDAY: https://hashscan.io/mainnet/transaction/...]`
+- **Mainnet Allowed Swap Tx:** `https://hashscan.io/mainnet/transaction/0xe66e9ed8c7ce0fb5d3a84050a2bc5a22fd7169d39c227f4952a97b9f408614cd` (`TradeExecuted` at block `103199922`, sold `29.72560295 WHBAR` -> `1.500394 USDC`; HCS `decision` #64 on `0.0.10976874`: `https://mainnet-public.mirrornode.hedera.com/api/v1/topics/0.0.10976874/messages/64`)
 - **Testnet `AssayGuard` (`0.0.11747803`) Allowed Swap & `GapTooWide(295)` Revert:** `0xe0533314...` / `0xf65939ff...` on HashScan testnet
 - **x402 Revenue & External Counterparty Proof:** `[FILL SUNDAY: X external payments ($Y USDC), external tx URL]` | Bought external input cost tx: `[FILL SUNDAY: tx URL]`
 - **Identity:** ERC-8004 Agent `#350` (Hedera testnet) | HCS-14 UAID: `[FILL SUNDAY]`
-- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `170 / 170` Vitest tests across `15` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
+- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `180 / 180` Vitest tests across `16` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
 ```
 
 ---
@@ -80,5 +80,5 @@ Capture clean **16:9 PNG/WebP** screenshots at `110%` browser zoom with all `.en
 2. **Screenshot 2 — Historical Mirror Node Block Replay & Shareable Link (`/r/<id>`):** Shows the 4-step verification cascade (`Passed`), signed vs Mirror Node replayed price parity table, and the top `Pinned snapshot replay` banner.
 3. **Screenshot 3 — `/agents` On-Chain Topology (`GapTooWide Revert`) & Live `POST /mcp` Playground (`/agents`):** Shows the interactive SVG topology (`GapTooWide Revert` callout, `AssayGuard` `20%–80%` WHBAR/USDC float bar, Mirror Node decoded `execute()` / `GapTooWide(295)` & HCS tables) alongside the live `POST /mcp` JSON-RPC 2.0 playground (`Decoded result`).
 4. **Screenshot 4 — Test-a-Trade Simulator (`ALLOW`), Clearinghouse Books & Fleet (`/`):** Shows `$10 cap` simulation (`ALLOW`, 4-bar Guard floor comparison), Revenue/Costs/Net/Runway books, live HCS links, ENS Fleet cards, and `#permissions-matrix`.
-5. **Screenshot 5 — HashScan On-Chain Proof Collage / Tab:** Shows verified mainnet `AssayGuard` (`0.0.10978610`, Sourcify `exact_match`), HCS topic `0.0.10976874` messages, mainnet allowed swap tx `[FILL SUNDAY]`, and testnet `GapTooWide(295)` revert (`0.0.11747803` / `0xf65939ff...`).
+5. **Screenshot 5 — HashScan On-Chain Proof Collage / Tab:** Shows verified mainnet `AssayGuard` (`0.0.10978610`, Sourcify `exact_match`), HCS topic `0.0.10976874` messages, mainnet allowed swap tx (`0xe66e9ed8...`), and testnet `GapTooWide(295)` revert (`0.0.11747803` / `0xf65939ff...`).
 6. **Screenshot 6 — Integrate Assay (`Agent Kit v4 Policy` Tab in Dark Mode):** Toggled to Dark Mode showing the standalone `AssayPriceIntegrityPolicy` + `AssayAuditHook` + `assayPlugin` copy-paste plate and crisp dark OKLCH contrast.
