@@ -143,7 +143,18 @@ ssh <ASSAY_VPS_HOST> 'cd ~/assay && docker compose up -d'
 ```
 
 5. **Execute 1 Allowed Mainnet Swap:**
-   - Wait for the autonomous 5-minute loop (when `status === "ok"` and HBAR/USDC sits outside target band or triggers rebalance) OR run a small bounded swap via `executeGuardTrade` (`src/guard/client.ts`) with mandatory Mirror Node dry-run, confirming `TradeExecuted` on HashScan and `decision` on HCS topic [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874).
+   - Either wait for the autonomous 5-minute loop (when `status === "ok"` and HBAR/USDC triggers a rebalance) OR run the turnkey one-shot CLI inside the running `assay` container (dry-runs via Mirror Node first, executes a bounded swap with `TRADER_PRIVATE_KEY`, and publishes the `decision` record to HCS topic [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874)):
+
+```bash
+# Local offline smoke check (no RPC or keys):
+./node_modules/.bin/tsx scripts/execute-guard-swap.ts --dry-run --offline
+
+# Inside assay-prod container (read-only Mirror Node dry-run, then live bounded 25 WHBAR swap):
+docker compose exec assay node dist/cli-execute-swap.js --dry-run
+docker compose exec assay node dist/cli-execute-swap.js --execute --amount 25
+```
+
+Confirm `TradeExecuted` on HashScan (`0.0.10978610`) and the `decision` message on HCS topic [`0.0.10976874`](https://hashscan.io/mainnet/topic/0.0.10976874).
 
 ### Step 4 (~3 min) — Outbound x402 Cost + External Counterparty Revenue (Validation Unlock)
 

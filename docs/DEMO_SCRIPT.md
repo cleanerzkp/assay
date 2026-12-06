@@ -10,11 +10,11 @@
 
 Open a clean Chrome/desktop profile with **only** the following tabs and one clean terminal window (font size `16pt`, zero `.env` files open, zero VPS SSH sessions visible):
 
-1. **Tab 1 — Live Assay Instrument:** `https://assay.assayhbar.com` (Daylight theme at start; `#ens-input` populated with live Sepolia ENSv2 root name `[PENDING]` or `assay.eth`).
+1. **Tab 1 — Live Assay Instrument:** `https://assay.assayhbar.com` (Daylight or Dark theme at start; `#ens-input` pre-populated with live Sepolia ENSv2 root name **`assayhbar.eth`**).
 2. **Tab 2 — Agents, MCP & On-Chain Explorer:** `https://assay.assayhbar.com/agents` (interactive SVG topology, `AssayGuard` float band meter, decoded Mirror Node execution & HCS tables, live `POST /mcp` JSON-RPC 2.0 playground, and client config snippets).
 3. **Tab 3 — Pinned Shareable Replay:** `https://assay.assayhbar.com/r/<snapshot-id>` (preloaded in background or navigated via `Copy replay link` / `/r/...` click).
 4. **Tab 4 — Mainnet HCS Ledger (HashScan):** `https://hashscan.io/mainnet/topic/0.0.10976874` (showing live `rev`, `decision`, and `beat` entries).
-5. **Tab 5 — Mainnet Guard & Allowed Swap (HashScan):** Verified `AssayGuard.sol` contract `0.0.10978610` (`https://hashscan.io/mainnet/contract/0.0.10978610`, EVM `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d`, Sourcify `exact_match`) + mainnet allowed `TradeExecuted` transaction tab `[PENDING]`.
+5. **Tab 5 — Mainnet Guard & Allowed Swap (HashScan):** Verified `AssayGuard.sol` contract `0.0.10978610` (`https://hashscan.io/mainnet/contract/0.0.10978610`, EVM `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d`, Sourcify `exact_match`) + live mainnet allowed `TradeExecuted` swap transaction `0xe66e9ed8...` (`https://hashscan.io/mainnet/transaction/0xe66e9ed8c7ce0fb5d3a84050a2bc5a22fd7169d39c227f4952a97b9f408614cd`, sold `29.72560295 WHBAR` -> `1.500394 USDC`).
 6. **Tab 6 — Testnet `GapTooWide` Revert (HashScan):** Live Hedera testnet Guard `0.0.11747803` (`https://hashscan.io/testnet/contract/0.0.11747803`) revert transaction `0xf65939ff...` (`GapTooWide(295)` — `https://hashscan.io/testnet/transaction/0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5`).
 7. **Terminal Window (clean split/overlay):** Positioned with two clean non-secret commands ready:
    - `./node_modules/.bin/tsx scripts/buy-assay-snapshot.ts` (or pre-run live output + HTTP `402` header inspect)
@@ -59,7 +59,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 
 - **Visual Action:**
   - `1:13` Return to **Tab 1**, scroll to **Test-a-trade guard simulator**. Click `$10 cap` (`ALLOW` shield + `Spot expected`, `minOutQuote`, `Oracle -1.3%`, `Effective max`), then `$25 over-cap` (`REVERT` `SizeLimit`).
-  - `1:29` Switch to **Tab 5 (HashScan Verified `AssayGuard.sol` `0.0.10978610` [`exact_match`] + Allowed Mainnet Swap tx `[PENDING]`)**, pause 3s on `TradeExecuted`.
+  - `1:29` Switch to **Tab 5 (HashScan Verified `AssayGuard.sol` `0.0.10978610` [`exact_match`] + Allowed Mainnet Swap tx `0xe66e9ed8...`)**, pause 3s on `TradeExecuted`.
   - `1:36` Switch to **Tab 6 (HashScan Hedera testnet Guard `0.0.11747803` `GapTooWide(295)` Revert tx `0xf65939ff...`)**.
 - **Spoken Script:**
   > "Test-a-trade simulates AssayGuard against live pool prices. Selling ten dollars clears ALLOW using the max of spot quote and Chainlink minus one-thirty bps; twenty-five dollars triggers SizeLimit REVERT. On-chain, AssayGuard re-reads Chainlink bounds and thirty-minute TWAP at swap time — proven on HashScan by verified mainnet contract zero-zero-one-zero-nine-seven-eight-six-one-zero, an allowed swap, and on Hedera testnet, a live GapTooWide revert."
@@ -69,7 +69,7 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 ### 1:43 – 2:05 · Live `/agents` Topology Explorer & Interactive MCP Playground (22s · 60 words)
 
 - **Visual Action:**
-  - `1:43` Switch to **Tab 2 (`https://assay.assayhbar.com/agents`)** showing live Mirror Node topology, `400.0 WHBAR / 18.00 USDC` float band bar (`20%–80%`), decoded `execute(sell WHBAR)` / `GapTooWide(295)` executions, and HCS feed tables.
+  - `1:43` Switch to **Tab 2 (`https://assay.assayhbar.com/agents`)** showing live Mirror Node topology (`Resolved assayhbar.eth`), `370.27 WHBAR / 19.50 USDC` float band bar (`48.9% WHBAR` inside `20%–80%`), decoded `execute(sell WHBAR)` / `GapTooWide(295)` executions, and HCS feed tables.
   - `1:49` Click `GapTooWide Revert` in `#topo-scenario-seg` -> red fail-closed guard highlight + callout (`GapTooWide fail-closed`, `150 bps` / testnet `0.0.11747803`), pointing briefly to the decoded execution and HCS tables below.
   - `1:56` Scroll to **Interactive MCP JSON-RPC 2.0 playground**, select `get_integrity`, and click **Run JSON-RPC** -> inspect the live HTTP `200` output in **Decoded result** mode (`POST /mcp`).
 - **Spoken Script:**
@@ -90,9 +90,9 @@ Open a clean Chrome/desktop profile with **only** the following tabs and one cle
 ### 2:30 – 2:50 · Key Isolation & Property Verification (20s · 43 words)
 
 - **Visual Action:**
-  - `2:30` Show the Mermaid architecture & **Unified Actor Permissions** table in **GitHub `README.md`** (or `VERIFICATION.md` summary table) highlighting `Owner` off-server vs `Trader` vs `Referee`, `43` Foundry tests (`10 / 10` mutants caught), and `169` Vitest tests.
+  - `2:30` Show the Mermaid architecture & **Unified Actor Permissions** table in **GitHub `README.md`** (or `VERIFICATION.md` summary table) highlighting `Owner` off-server vs `Trader` vs `Referee`, `43` Foundry tests (`10 / 10` mutants caught), and `180` Vitest tests (`16` files).
 - **Spoken Script:**
-  > "Key isolation keeps the Owner wallet off the server while bounding Trader to twenty-four-hour rolling caps and a fixed path. In `VERIFICATION.md`, AssayGuard passes forty-three Foundry unit, fuzz, and invariant tests and catches ten of ten single-line mutations, alongside one-sixty-nine passing Vitest tests."
+  > "Key isolation keeps the Owner wallet off the server while bounding Trader to twenty-four-hour rolling caps and a fixed path. In `VERIFICATION.md`, AssayGuard passes forty-three Foundry unit, fuzz, and invariant tests and catches ten of ten single-line mutations, alongside one-hundred-eighty passing Vitest tests."
 
 ---
 

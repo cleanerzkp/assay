@@ -1,7 +1,9 @@
 # Assay — ETHGlobal Agentic Markets Submission Form Kit
 
 > **Target Submit Window:** **Sun Dec 6, 2026 16:00 Warsaw** (confirmed hard cutoff **18:00 Warsaw**)  
-> **Instructions:** Copy each field below directly into the ETHGlobal submission form. Replace every `[FILL SUNDAY]` token once live Sunday swap, external x402, Sepolia ENSv2, HCS-14, and video links are finalized.
+> Before submitting, refresh the public ledger. If an independent buyer settles or Assay buys an external input, replace the dated x402 figures below with the amounts and both HashScan receipts. Add the human-narrated demo video to the event form.
+>
+> Buyer handoff for another Hedera team with Node 24.2+ and native mainnet USDC: run `npx --yes 'github:cleanerzkp/assay#buyer-cli'` and share the public `Settled:` HashScan link. Append `--check` for a free quote.
 
 ---
 
@@ -29,7 +31,7 @@ Node.js 24 LTS, TypeScript, Hono 4.13, Solidity 0.8.30 (Foundry prague EVM), @hi
 
 ---
 
-## Description (Copy-Paste, Fill `[FILL SUNDAY]` Before Submit)
+## Description (Copy-Paste)
 
 ```markdown
 **Assay** is a price referee for AI agents on Hedera — a public, proof-of-stake distributed ledger using hashgraph consensus.
@@ -49,13 +51,14 @@ Autonomous DeFi agents fail when an oracle turns stale, pins at an aggregator ci
 
 ### Live Proofs & Metrics
 - **Live Instrument & ENSv2 Demo:** `https://assay.assayhbar.com` (ENSv2 root: **`assayhbar.eth`**, subtree `referee.assayhbar.eth` + `trader.assayhbar.eth`, reveal tx `0x0166b964820c940035003d7622aa285718be4c39422c486d86b9e5782fe905fd`, `grantSetterRoles` EAC live)
-- **Mainnet `AssayGuard.sol` (`exact_match`):** `0.0.10978610` / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` (funded `400 WHBAR + 18 USDC`)
+- **Mainnet `AssayGuard.sol` (`exact_match`):** `0.0.10978610` / `0x2CDeBB9AA9eC1c00fc5a5a97D68653a1DeCc293d` (funded `400 WHBAR + 18 USDC`; now `370.27 WHBAR + 19.50 USDC` after live swap)
 - **Mainnet Trader (`0.0.10976821`) & HCS Ledger (`0.0.10976874`):** `https://hashscan.io/mainnet/topic/0.0.10976874`
-- **Mainnet Allowed Swap Tx:** `[FILL SUNDAY: https://hashscan.io/mainnet/transaction/...]`
-- **Testnet `AssayGuard` (`0.0.11747803`) Allowed Swap & `GapTooWide(295)` Revert:** `0xe0533314...` / `0xf65939ff...` on HashScan testnet
-- **x402 Revenue & External Counterparty Proof:** `[FILL SUNDAY: X external payments ($Y USDC), external tx URL]` | Bought external input cost tx: `[FILL SUNDAY: tx URL]`
-- **Identity:** ERC-8004 Agent `#350` (Hedera testnet) | HCS-14 UAID: `[FILL SUNDAY]`
-- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `170 / 170` Vitest tests across `15` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
+- **Autonomous mainnet swap.** For decision #219, AssayGuard sold 29.72560295 WHBAR for 1.500394 USDC. HashScan shows the `TradeExecuted` event in block 103199922. [Swap receipt](https://hashscan.io/mainnet/transaction/0xe66e9ed8c7ce0fb5d3a84050a2bc5a22fd7169d39c227f4952a97b9f408614cd)
+- **HCS decision receipt.** Message #64 on topic 0.0.10976874 links decision #219 and snapshot `assay-000604` to that swap hash. [Publication on HashScan](https://hashscan.io/mainnet/transaction/0.0.10976821-1796568650-305497804) · [Message #64 on the mirror node](https://mainnet-public.mirrornode.hedera.com/api/v1/topics/0.0.10976874/messages/64)
+- **Testnet guardrails.** AssayGuard executed an allowed trade and reverted a second at 295 bps of divergence against its 150 bps cap. [Allowed trade](https://hashscan.io/testnet/transaction/0xe05333142f3140dfc2f9f8246f23cc55224b7b9fea5dbbe8cb04d2cdc2583f5c) · [Rejected trade](https://hashscan.io/testnet/transaction/0xf65939ffae87006a1705752a60c1af701386109f6c23a2cdd6d66c7f0556c2e5)
+- **x402 activity.** At 15:54 Warsaw on December 6, the public ledger showed 0 external payments, 0 USDC in sales, and 0 USDC in recorded input purchases. [Live books](https://assay.assayhbar.com/v1/ledger)
+- **Identity and replay.** ERC-8004 agent #350 is registered on Hedera testnet. Use the Sepolia name `referee.assayhbar.eth` to verify the signer for the mainnet swap's snapshot. [Signed snapshot](https://assay.assayhbar.com/v1/verify/assay-000604?ensName=referee.assayhbar.eth)
+- **Verification:** `43 / 43` Foundry unit/fuzz/invariant tests (`10 / 10` single-line mutants caught) + `180 / 180` Vitest tests across `16` files (`0` gitleaks leaks) — tested with properties checked (`VERIFICATION.md`).
 ```
 
 ---
@@ -80,5 +83,5 @@ Capture clean **16:9 PNG/WebP** screenshots at `110%` browser zoom with all `.en
 2. **Screenshot 2 — Historical Mirror Node Block Replay & Shareable Link (`/r/<id>`):** Shows the 4-step verification cascade (`Passed`), signed vs Mirror Node replayed price parity table, and the top `Pinned snapshot replay` banner.
 3. **Screenshot 3 — `/agents` On-Chain Topology (`GapTooWide Revert`) & Live `POST /mcp` Playground (`/agents`):** Shows the interactive SVG topology (`GapTooWide Revert` callout, `AssayGuard` `20%–80%` WHBAR/USDC float bar, Mirror Node decoded `execute()` / `GapTooWide(295)` & HCS tables) alongside the live `POST /mcp` JSON-RPC 2.0 playground (`Decoded result`).
 4. **Screenshot 4 — Test-a-Trade Simulator (`ALLOW`), Clearinghouse Books & Fleet (`/`):** Shows `$10 cap` simulation (`ALLOW`, 4-bar Guard floor comparison), Revenue/Costs/Net/Runway books, live HCS links, ENS Fleet cards, and `#permissions-matrix`.
-5. **Screenshot 5 — HashScan On-Chain Proof Collage / Tab:** Shows verified mainnet `AssayGuard` (`0.0.10978610`, Sourcify `exact_match`), HCS topic `0.0.10976874` messages, mainnet allowed swap tx `[FILL SUNDAY]`, and testnet `GapTooWide(295)` revert (`0.0.11747803` / `0xf65939ff...`).
+5. **Screenshot 5 — HashScan On-Chain Proof Collage / Tab:** Shows verified mainnet `AssayGuard` (`0.0.10978610`, Sourcify `exact_match`), HCS topic `0.0.10976874` messages, mainnet allowed swap tx (`0xe66e9ed8...`), and testnet `GapTooWide(295)` revert (`0.0.11747803` / `0xf65939ff...`).
 6. **Screenshot 6 — Integrate Assay (`Agent Kit v4 Policy` Tab in Dark Mode):** Toggled to Dark Mode showing the standalone `AssayPriceIntegrityPolicy` + `AssayAuditHook` + `assayPlugin` copy-paste plate and crisp dark OKLCH contrast.
