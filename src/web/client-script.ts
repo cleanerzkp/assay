@@ -1780,73 +1780,88 @@ export function buildClientScript(): string {
       ? ('/v1/snapshot/' + encodeURIComponent(bootstrap.initialSnapshotId))
       : '/v1/preview/HBAR';
 
-    var ensPromise = fetchJson('/v1/ens/resolve?name=' + encodeURIComponent(cleanName), signalOpt);
-    var snapPromise = fetchJson(snapUrl, signalOpt);
-    var ledgerPromise = fetchJson('/v1/ledger', signalOpt);
+    var ensTask = fetchJson('/v1/ens/resolve?name=' + encodeURIComponent(cleanName), signalOpt).then(
+      function (ensVal) {
+        if (seq !== bootSeq) return;
+        state.ens = ensVal;
+        renderEns(ensVal);
+        if (state.snapshot) {
+          renderProofPanel(state.snapshot);
+          updateFleetLiveActions();
+          selectIntegrateTab(state.integrateTab);
+        }
+        if (force) {
+          announceStatus('Resolved ENSv2 identity for ' + ensVal.name);
+        }
+      },
+      function (err) {
+        if (seq !== bootSeq || (err && err.name === 'AbortError')) return;
+        var ensContainer = $('ens-content');
+        if (ensContainer) {
+          ensContainer.innerHTML = '<div class="notice notice-halt">ENS resolution unavailable (' + esc(err.message) + '). Check the ENS name or retry.</div>';
+        }
+      },
+    );
 
-    var settled = await Promise.allSettled([ensPromise, snapPromise, ledgerPromise]);
+    var snapTask = fetchJson(snapUrl, signalOpt).then(
+      function (snapVal) {
+        if (seq !== bootSeq) return;
+        state.snapshot = snapVal;
+        lastTelemetryAtMs = Date.now();
+        renderHeroSnapshot(snapVal);
+        updateFleetLiveActions();
+        selectIntegrateTab(state.integrateTab);
+
+        var simAmountEl = $('sim-amount');
+        var followUps = [
+          runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100),
+        ];
+        if (bootstrap.initialSnapshotId) {
+          followUps.push(runReplay(snapVal.id));
+        }
+        return Promise.allSettled(followUps);
+      },
+      function (err) {
+        if (seq !== bootSeq || (err && err.name === 'AbortError')) return;
+        state.lastGaugeKey = '';
+        if (document.body) document.body.dataset.verdict = 'warn';
+        var seal = $('verdict-seal');
+        var word = $('verdict-word');
+        var summary = $('verdict-summary');
+        if (seal) seal.dataset.status = 'warn';
+        if (word) word.textContent = 'AWAITING';
+        if (summary) summary.textContent = 'No signed snapshot available yet (' + err.message + ').';
+      },
+    );
+
+    var ledgerTask = fetchJson('/v1/ledger', signalOpt).then(
+      function (ledgerVal) {
+        if (seq !== bootSeq) return;
+        renderLedger(ledgerVal);
+      },
+      function (err) {
+        if (seq !== bootSeq || (err && err.name === 'AbortError')) return;
+        var evBody = $('hcs-events-body');
+        var shadowBody = $('shadow-decisions-body');
+        var unavailableRow =
+          '<tr><td colspan="5">' +
+            '<div class="empty-state-box">' +
+              '<span class="empty-state-dot" aria-hidden="true"></span>' +
+              '<div>' +
+                '<span class="empty-state-title">Ledger endpoint unavailable</span>' +
+                '<span class="empty-state-sub">' + esc(err.message || 'Retry with the telemetry refresh control.') + '</span>' +
+              '</div>' +
+            '</div>' +
+          '</td></tr>';
+        if (evBody) evBody.innerHTML = unavailableRow;
+        if (shadowBody) shadowBody.innerHTML = unavailableRow;
+      },
+    );
+
+    await Promise.allSettled([ensTask, snapTask, ledgerTask]);
     if (seq !== bootSeq) return;
     inFlightEnsName = null;
-
     setButtonBusy(resolveBtn, false, 'Resolve name');
-
-    var ensResult = settled[0];
-    if (ensResult.status === 'fulfilled') {
-      state.ens = ensResult.value;
-      renderEns(ensResult.value);
-      if (force) {
-        announceStatus('Resolved ENSv2 identity for ' + ensResult.value.name);
-      }
-    } else if (ensResult.reason && ensResult.reason.name !== 'AbortError') {
-      var ensContainer = $('ens-content');
-      if (ensContainer) {
-        ensContainer.innerHTML = '<div class="notice notice-halt">ENS resolution unavailable (' + esc(ensResult.reason.message) + '). Check the ENS name or retry.</div>';
-      }
-    }
-
-    var snapResult = settled[1];
-    if (snapResult.status === 'fulfilled') {
-      state.snapshot = snapResult.value;
-      lastTelemetryAtMs = Date.now();
-      renderHeroSnapshot(snapResult.value);
-      updateFleetLiveActions();
-      selectIntegrateTab(state.integrateTab);
-
-      if (bootstrap.initialSnapshotId) {
-        await runReplay(snapResult.value.id);
-      }
-      var simAmountEl = $('sim-amount');
-      await runTradeSimulation(state.sellHbar, simAmountEl ? simAmountEl.value : 100);
-    } else if (snapResult.reason && snapResult.reason.name !== 'AbortError') {
-      state.lastGaugeKey = '';
-      if (document.body) document.body.dataset.verdict = 'warn';
-      var seal = $('verdict-seal');
-      var word = $('verdict-word');
-      var summary = $('verdict-summary');
-      if (seal) seal.dataset.status = 'warn';
-      if (word) word.textContent = 'AWAITING';
-      if (summary) summary.textContent = 'No signed snapshot available yet (' + snapResult.reason.message + ').';
-    }
-
-    var ledgerResult = settled[2];
-    if (ledgerResult.status === 'fulfilled') {
-      renderLedger(ledgerResult.value);
-    } else if (ledgerResult.reason && ledgerResult.reason.name !== 'AbortError') {
-      var evBody = $('hcs-events-body');
-      var shadowBody = $('shadow-decisions-body');
-      var unavailableRow =
-        '<tr><td colspan="5">' +
-          '<div class="empty-state-box">' +
-            '<span class="empty-state-dot" aria-hidden="true"></span>' +
-            '<div>' +
-              '<span class="empty-state-title">Ledger endpoint unavailable</span>' +
-              '<span class="empty-state-sub">' + esc(ledgerResult.reason.message || 'Retry with the telemetry refresh control.') + '</span>' +
-            '</div>' +
-          '</div>' +
-        '</td></tr>';
-      if (evBody) evBody.innerHTML = unavailableRow;
-      if (shadowBody) shadowBody.innerHTML = unavailableRow;
-    }
   }
 
   /* Soft 30s auto-refresh + manual refresh button (pauses cleanly when tab is hidden) */

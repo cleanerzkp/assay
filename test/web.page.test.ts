@@ -355,7 +355,7 @@ describe('renderLivePage', () => {
     // Scoped live regions: headroom rail & ENS container must not spam boot announcements; manual ENS submit announces explicitly
     expect(html).toContain('<div class="ruler-headroom-rail">');
     expect(html).toContain('<div id="ens-content">');
-    expect(script).toContain("announceStatus('Resolved ENSv2 identity for ' + ensResult.value.name)");
+    expect(script).toContain("announceStatus('Resolved ENSv2 identity for ' + ensVal.name)");
     expect(script).toContain("var announceLabel = doneLabel || ('Copied ' + rawAria);");
 
     // Screen-reader status labels on replay stepper steps
@@ -681,8 +681,11 @@ describe('emil-color OKLCH & emil-design-eng CSS compliance', () => {
     // Final visual polish guards: baseline-aligned bps, no duplicate OK echo, nowrap age/num, exact intrinsic sizes
     expect(ASSAY_STYLES).toContain('padding-bottom: 0.16em;');
     expect(ASSAY_STYLES).toContain('.data-table td.age-cell,\n.data-table td.num {\n  white-space: nowrap;');
-    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 260px;');
+    expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 480px;');
     expect(ASSAY_STYLES).toContain('contain-intrinsic-size: auto 580px;');
+    expect(ASSAY_STYLES).toContain('min-height: 15.75rem;');
+    expect(ASSAY_STYLES).toContain('#shareable-replay-banner ~ .instrument-grid #replay-result {\n  min-height: 410px;\n}');
+    expect(script).toContain('Promise.allSettled(followUps)');
     expect(script).toContain("if (reasonCode === wordText) {\n        reason.setAttribute('hidden', '');");
   });
 });

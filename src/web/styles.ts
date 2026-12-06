@@ -1054,7 +1054,7 @@ input {
 
 #panel-integrate {
   content-visibility: auto;
-  contain-intrinsic-size: auto 260px;
+  contain-intrinsic-size: auto 480px;
 }
 
 #permissions-matrix {
@@ -1068,6 +1068,14 @@ input {
 
 #ens-content {
   min-height: 520px;
+}
+
+#shareable-replay-banner ~ .instrument-grid #replay-result {
+  min-height: 410px;
+}
+
+.replay-shell {
+  min-height: 360px;
 }
 
 /* Hairline CLS=0 Skeleton Placeholders */
@@ -1224,6 +1232,7 @@ input {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
+  min-height: 15.75rem;
   padding: 1.1rem 1.2rem;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-inner);
@@ -1355,6 +1364,7 @@ input {
 
 .verdict-summary {
   margin: 0;
+  min-height: 2.7rem;
   font-size: 0.9rem;
   line-height: 1.48;
   color: var(--ink-secondary);
@@ -1365,8 +1375,10 @@ input {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  align-content: flex-start;
+  min-height: 2.85rem;
   gap: 0.45rem 1rem;
-  margin-top: 0.15rem;
+  margin-top: auto;
   padding-top: 0.55rem;
   border-top: var(--border-hairline) solid var(--border-subtle);
 }
@@ -1446,11 +1458,18 @@ input {
   color: var(--ink-primary);
 }
 
+.price-row > div {
+  min-width: 0;
+}
+
 .price-sub {
   display: block;
   font-size: 0.78rem;
   font-weight: 400;
   color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .price-val {
@@ -2424,6 +2443,7 @@ input {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  min-height: 5.25rem;
   gap: 0.5rem 0.75rem;
   padding: 0.85rem 1.05rem;
   margin-bottom: 0.95rem;
